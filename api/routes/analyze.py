@@ -150,7 +150,7 @@ async def ds_viz(req: DSVizRequest):
             "steps": steps_data,
             "total_steps": len(steps_data),
             "ds_viz_url": viz_path,
-            "func_name": req.func_name,
+            "func_name": getattr(func, "__name__", None) or req.func_name,
             "result": repr(result),
         }
     except Exception as e:

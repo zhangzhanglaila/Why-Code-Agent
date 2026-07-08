@@ -20,7 +20,7 @@ from dynamic.runtime.pdg import RuntimePDG
 from dynamic.semantic.facts import FactExtractor
 from dynamic.semantic.narrative import NarrativeEngine
 from api.input_inference import infer_args
-from api.services.helpers import extract_func_name, import_code_as_module, cache_put
+from api.services.helpers import normalize_code_entrypoint, import_code_as_module, cache_put
 
 
 def prepare_execution(
@@ -31,9 +31,9 @@ def prepare_execution(
     Returns (module, func, timeline, result, func_file).
     Caller must clean up func_file.
     """
-    func_name = extract_func_name(code, func_name)
+    code, func_name, wrapped_script = normalize_code_entrypoint(code, func_name)
     if not func_name:
-        raise ValueError("No function found in code. Define a function to analyze.")
+        raise ValueError("No executable entrypoint found. Define a function or provide runnable top-level code.")
 
     module = import_code_as_module(code)
     func = getattr(module, func_name, None)
@@ -45,6 +45,10 @@ def prepare_execution(
 
     inferred_args, arg_meta = infer_args(func, code)
     result, timeline = record_function(func, *inferred_args, target_files={func_file})
+    if wrapped_script:
+        for step in timeline.steps:
+            if getattr(step, "line_number", 0) > 1:
+                step.line_number -= 1
 
     return module, func, timeline, result, func_file
 
@@ -136,9 +140,10 @@ def build_insight_response(
         from reasoning.insight_summarizer import summarize_insight
         from reasoning.result_explainer import explain_result
 
+        actual_func_name = getattr(func, "__name__", None) or func_name
         steps_data = build_steps_data(timeline)
-        insight = summarize_insight(timeline, result, func_name)
-        explanation = explain_result(timeline, result, func_name)
+        insight = summarize_insight(timeline, result, actual_func_name)
+        explanation = explain_result(timeline, result, actual_func_name)
 
         # Semantic narration
         detected_patterns = _apply_narration(code, steps_data)
@@ -159,6 +164,7 @@ def build_insight_response(
         return {
             "success": True,
             "session_id": session_id,
+            "func_name": actual_func_name,
             "insight": insight,
             "explanation": explanation,
             "result": {"value": repr(result), "type": type(result).__name__},

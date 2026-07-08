@@ -49,6 +49,9 @@ def write_temp_code(code: str, language: str) -> str:
     return tmp.name
 
 
+SCRIPT_ENTRYPOINT = "__main__"
+
+
 def extract_func_name(code: str, func_name: str) -> str:
     """Extract the top-level function name from code if not provided."""
     if func_name:
@@ -61,6 +64,51 @@ def extract_func_name(code: str, func_name: str) -> str:
         if isinstance(node, ast.FunctionDef):
             return node.name
     return ""
+
+
+def has_top_level_executable_code(code: str) -> bool:
+    """Return True when submitted code contains script-like top-level statements."""
+    try:
+        tree = ast.parse(code)
+    except SyntaxError:
+        return False
+
+    passive = (
+        ast.Import,
+        ast.ImportFrom,
+        ast.FunctionDef,
+        ast.AsyncFunctionDef,
+        ast.ClassDef,
+    )
+    return any(not isinstance(node, passive) for node in tree.body)
+
+
+def wrap_script_as_function(code: str, func_name: str = SCRIPT_ENTRYPOINT) -> str:
+    """Wrap script-style code into a callable function for the runtime recorder."""
+    lines = code.splitlines()
+    if not lines:
+        return f"def {func_name}():\n    pass\n"
+
+    indented = []
+    for line in lines:
+        indented.append(f"    {line}" if line.strip() else line)
+    return f"def {func_name}():\n" + "\n".join(indented) + "\n"
+
+
+def normalize_code_entrypoint(code: str, func_name: str) -> tuple[str, str, bool]:
+    """Resolve analysis entrypoint.
+
+    If the user did not define/select a function but submitted script-like code,
+    wrap the script in __main__() so ordinary snippets can still be analyzed.
+    """
+    if func_name:
+        return code, func_name, False
+
+    if has_top_level_executable_code(code):
+        return wrap_script_as_function(code), SCRIPT_ENTRYPOINT, True
+
+    inferred = extract_func_name(code, "")
+    return code, inferred, False
 
 
 def import_code_as_module(code: str, module_name: str = "_user_code"):
