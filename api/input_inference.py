@@ -113,12 +113,35 @@ def _collect_ast_hints(func_node: ast.FunctionDef) -> dict:
 _LINKED_LIST_NAMES = {"head", "node", "curr", "current", "first", "root", "start", "ptr", "list_node", "n1"}
 _TREE_NAMES = {"root", "tree_root", "tree", "node", "parent"}
 _ARRAY_NAMES = {"arr", "array", "nums", "numbers", "data", "items", "values", "elements", "seq", "lst"}
-_STRING_NAMES = {"s", "text", "string", "name", "key", "pattern", "word", "path"}
+_STRING_NAMES = {"s", "t", "text", "string", "name", "key", "pattern", "word", "path", "needle", "haystack"}
 _NUMERIC_NAMES = {"n", "size", "count", "x", "num", "val", "value", "limit", "k", "target", "idx", "index"}
 
 
-def _classify_param(name: str, hints: dict) -> str:
+def _annotation_type(annotation: Any) -> str | None:
+    """Map common Python annotations to mock categories."""
+    if annotation is inspect.Parameter.empty:
+        return None
+
+    origin = getattr(annotation, "__origin__", None)
+    if annotation is str or annotation == "str":
+        return "string"
+    if annotation in (int, float) or annotation in ("int", "float"):
+        return "number"
+    if annotation is bool or annotation == "bool":
+        return "bool"
+    if annotation in (list, tuple, set) or origin in (list, tuple, set):
+        return "array"
+    if annotation is dict or origin is dict:
+        return "dict"
+    return None
+
+
+def _classify_param(name: str, hints: dict, annotation: Any = inspect.Parameter.empty) -> str:
     """Classify parameter into a type category."""
+    annotated = _annotation_type(annotation)
+    if annotated:
+        return annotated
+
     n = name.lower().replace("_", "")
 
     attr = hints.get("attr_accesses", set())
@@ -164,7 +187,27 @@ def _generate_mock(param_name: str, param_type: str) -> Any:
         return "hello"
     if param_type == "number":
         return 5
+    if param_type == "bool":
+        return True
     return None
+
+
+def _apply_contextual_string_samples(func_name: str, args: list, classifications: dict, names: list[str]) -> None:
+    """Use better samples when a function has multiple string parameters."""
+    string_positions = [i for i, name in enumerate(names) if classifications.get(name) == "string"]
+    if len(string_positions) < 2:
+        return
+
+    lowered = func_name.lower()
+    lower_names = [name.lower() for name in names]
+
+    if "minwindow" in lowered or lower_names[:2] == ["s", "t"]:
+        samples = ["ADOBECODEBANC", "ABC"]
+    else:
+        samples = ["hello world", "world"]
+
+    for pos, sample in zip(string_positions, samples):
+        args[pos] = sample
 
 
 # ── Main entry point ────────────────────────────────────────────────────
@@ -197,11 +240,14 @@ def infer_args(func: Callable, code: str) -> Tuple[tuple, dict]:
         pass
 
     args = []
+    arg_names = []
     classifications = {}
     for name, param in sig.parameters.items():
         # Skip self/cls
         if name in ("self", "cls"):
             continue
+
+        arg_names.append(name)
 
         # If parameter has a default value, use it
         if param.default is not inspect.Parameter.empty:
@@ -209,8 +255,10 @@ def infer_args(func: Callable, code: str) -> Tuple[tuple, dict]:
             classifications[name] = "default"
             continue
 
-        ptype = _classify_param(name, hints)
+        ptype = _classify_param(name, hints, param.annotation)
         classifications[name] = ptype
         args.append(_generate_mock(name, ptype))
+
+    _apply_contextual_string_samples(func.__name__, args, classifications, arg_names)
 
     return tuple(args), {"classifications": classifications, "hints": {k: list(v) if isinstance(v, set) else v for k, v in hints.items()}}

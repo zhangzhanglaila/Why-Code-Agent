@@ -250,7 +250,14 @@ async function _readJson<T = any>(res: Response, label: string): Promise<T> {
   }
 
   try {
-    return JSON.parse(text) as T
+    const parsed = JSON.parse(text)
+    if (typeof parsed === 'string') {
+      const inner = parsed.trim()
+      if (inner.startsWith('{') || inner.startsWith('[')) {
+        return JSON.parse(inner) as T
+      }
+    }
+    return parsed as T
   } catch {
     const body = _snippet(text)
     throw new Error(`${label}: expected JSON but received ${res.headers.get('content-type') || 'unknown content'} (${status})${body ? `: ${body}` : ''}`)
