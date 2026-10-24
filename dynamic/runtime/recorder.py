@@ -824,15 +824,16 @@ class StateRecorder:
             new_vars: List[str] = []
             removed_vars: List[str] = []
         else:
-            prev_names = set(prev_snapshots.keys())
-            curr_names = set(current_snapshots.keys())
-
+            # Iterate the snapshot dicts (f_locals order), never set algebra —
+            # set-difference lists would order names by string hash, which is
+            # randomized per process and makes the timeline nondeterministic.
             changed = []
             mutated = []
             rebound = []
-            for name in prev_names & curr_names:
-                old = prev_snapshots[name]
-                new = current_snapshots[name]
+            for name, new in current_snapshots.items():
+                old = prev_snapshots.get(name)
+                if old is None:
+                    continue
                 if old.value_repr != new.value_repr or old.memory_id != new.memory_id:
                     changed.append(name)
                     if old.memory_id == new.memory_id:
@@ -842,8 +843,8 @@ class StateRecorder:
                         # Different object → rebind (e.g., x = new_value)
                         rebound.append(name)
 
-            new_vars = list(curr_names - prev_names)
-            removed_vars = list(prev_names - curr_names)
+            new_vars = [name for name in current_snapshots if name not in prev_snapshots]
+            removed_vars = [name for name in prev_snapshots if name not in current_snapshots]
 
         # Match pending return values with the caller's new variables
         if self._pending_return and new_vars:
