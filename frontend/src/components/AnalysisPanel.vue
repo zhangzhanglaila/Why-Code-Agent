@@ -93,8 +93,8 @@ function jumpToStep(index?: number) {
   store.activeTab = 'replay'
 }
 
-function jumpToSemantic() {
-  store.activeTab = 'semantic'
+function jumpToReplay() {
+  store.activeTab = 'replay'
 }
 </script>
 
@@ -105,7 +105,7 @@ function jumpToSemantic() {
         <span class="eyebrow">一眼看懂</span>
         <h2>{{ model.algorithmLabel.value }}</h2>
         <p>{{ plainConclusion }}</p>
-        <button class="primary-link" @click="jumpToSemantic">看语义图</button>
+        <button class="primary-link" @click="jumpToReplay">看逐步回放</button>
       </div>
 
       <div class="coverage-card">

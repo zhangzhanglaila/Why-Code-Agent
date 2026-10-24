@@ -29,22 +29,18 @@ const resultPreview = computed(() => {
     <section v-if="!store.hasResults" class="welcome">
       <div class="welcome-main">
         <span class="eyebrow">Why-Code-Agent</span>
-        <h2>把代码变成可理解的执行故事</h2>
-        <p>粘贴代码或选择示例，点击“分析代码”。系统会按真实执行轨迹解释阶段、变量变化、返回值和关键步骤。</p>
+        <h2>看懂一段代码，不用会写代码</h2>
+        <p>选一个右上角的示例，点“分析代码”。系统会真的把这段代码运行一遍，用大白话告诉你它做了什么、每一步发生了什么、结果是怎么来的。</p>
       </div>
 
       <div class="start-grid">
         <div class="start-card">
-          <strong>1. 看结论</strong>
-          <span>先读“理解代码”，知道这段代码整体在做什么。</span>
+          <strong>第 1 步：看总结</strong>
+          <span>“看懂这段代码”页用几句话讲清楚它做了什么、哪些东西在变。</span>
         </div>
         <div class="start-card">
-          <strong>2. 看语义</strong>
-          <span>再进“语义视图”，看阶段、变量角色和数据依赖。</span>
-        </div>
-        <div class="start-card">
-          <strong>3. 看执行</strong>
-          <span>最后用“执行回放”逐步跟踪代码行和值变化。</span>
+          <strong>第 2 步：看电影</strong>
+          <span>“一步一步回放”页会自动播放执行过程，代码走到哪、什么变了，一眼跟上。</span>
         </div>
       </div>
 

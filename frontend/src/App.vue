@@ -3,7 +3,6 @@ import { onMounted, onUnmounted, onErrorCaptured, ref } from 'vue'
 import TopBar from './components/TopBar.vue'
 import CodeEditor from './components/CodeEditor.vue'
 import AnalysisPanel from './components/AnalysisPanel.vue'
-import SemanticCanvas from './components/SemanticCanvas.vue'
 import RuntimeReplayPanel from './components/RuntimeReplayPanel.vue'
 import InsightPanel from './components/InsightPanel.vue'
 import ErrorToast from './components/ErrorToast.vue'
@@ -148,19 +147,18 @@ onUnmounted(() => window.removeEventListener('keydown', onKeydown))
 
       <div class="tab-bar" v-if="store.hasResults">
         <button
-          v-for="tab in (['analysis', 'semantic', 'replay'] as const)"
+          v-for="tab in (['analysis', 'replay'] as const)"
           :key="tab"
           :class="['tab-btn', { active: store.activeTab === tab }]"
           @click="store.activeTab = tab"
         >
-          {{ tab === 'analysis' ? '理解代码' : tab === 'semantic' ? '语义视图' : '执行回放' }}
+          {{ tab === 'analysis' ? '看懂这段代码' : '一步一步回放' }}
         </button>
       </div>
 
       <div class="panels">
         <InsightPanel v-if="!store.hasResults && !store.loading" />
         <AnalysisPanel v-if="store.activeTab === 'analysis' && store.hasResults" />
-        <SemanticCanvas v-if="store.activeTab === 'semantic' && store.hasResults" />
         <RuntimeReplayPanel v-if="store.activeTab === 'replay' && store.hasResults" />
       </div>
     </div>

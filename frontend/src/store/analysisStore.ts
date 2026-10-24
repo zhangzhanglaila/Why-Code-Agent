@@ -40,7 +40,7 @@ export const useAnalysisStore = defineStore('analysis', () => {
   // State
   const loading = ref(false)
   const error = ref('')
-  const activeTab = ref<'analysis' | 'semantic' | 'replay'>('analysis')
+  const activeTab = ref<'analysis' | 'replay'>('analysis')
   const sessionId = ref('')
   const analysisCode = ref('')
   const analysisFuncName = ref('')
@@ -57,9 +57,9 @@ export const useAnalysisStore = defineStore('analysis', () => {
   const playSpeed = ref(500)
   const highlightedLine = ref(0)
 
-  // Clear editor highlight when leaving replay/semantic panels
+  // Clear editor highlight when leaving the replay panel
   watch(activeTab, (tab) => {
-    if (tab !== 'replay' && tab !== 'semantic') {
+    if (tab !== 'replay') {
       highlightedLine.value = 0
     }
   })
