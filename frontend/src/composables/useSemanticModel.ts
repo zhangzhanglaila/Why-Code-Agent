@@ -398,6 +398,43 @@ export function useSemanticModel() {
     return `${algorithmLabel.value}，围绕 ${mainVars || '运行状态'} 展开。`
   })
 
+  function shortenValue(value: unknown, max = 46): string {
+    const text = String(value ?? '')
+    return text.length > max ? `${text.slice(0, max)}…` : text
+  }
+
+  // One factual sentence built from what actually happened in the trace —
+  // how the result variable evolved, how far the loop ran, what returned.
+  // No "这段代码把输入状态送入执行流程" template filler.
+  const storyLine = computed(() => {
+    const roles = variableRoles.value
+    const hero = roles.find(r => r.role === '结果载体')
+      || roles.find(r => r.changes > 0)
+      || roles[0]
+    const facts: string[] = []
+
+    if (hero && hero.firstValue !== hero.lastValue) {
+      facts.push(`${hero.name} 从 ${shortenValue(hero.firstValue)} 变到 ${shortenValue(hero.lastValue)}`)
+    } else if (hero) {
+      facts.push(`${hero.name} 保持在 ${shortenValue(hero.lastValue)}`)
+    }
+
+    const loopPhase = phases.value.find(p => p.id === 'loop')
+    if (loopPhase && loopPhase.steps.length > 1) {
+      facts.push(`循环推进 ${loopPhase.steps.length} 步`)
+    }
+
+    const returnStep = semanticSteps.value.find(s => /^return\b/.test(s.code))
+    if (returnStep && returnStep.code) {
+      facts.push(`最后 ${returnStep.code}`)
+    }
+
+    if (!facts.length) {
+      return `${algorithmLabel.value}，共 ${steps.value.length} 步执行。`
+    }
+    return `${facts.join('，')}。`
+  })
+
   return {
     steps,
     semanticSteps,
@@ -408,5 +445,6 @@ export function useSemanticModel() {
     semanticLinks,
     hotLines,
     summary,
+    storyLine,
   }
 }

@@ -81,8 +81,7 @@ const lineExplanations = computed(() => {
 })
 
 const plainConclusion = computed(() => {
-  const vars = model.variableRoles.value.slice(0, 3).map(v => `${v.name} 负责${v.role}`).join('，')
-  return `${model.algorithmLabel.value}：这段代码把输入状态送入执行流程，经过 ${processText.value}，最后得到返回结果。${vars ? `关键变量是 ${vars}。` : ''}`
+  return model.storyLine.value
 })
 
 function jumpToStep(index?: number) {
