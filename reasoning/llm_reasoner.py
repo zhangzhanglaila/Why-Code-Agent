@@ -38,10 +38,72 @@ class LLMReasoner:
         error_node_id: Optional[str] = None,
     ) -> dict:
         """Analyze root cause of an error given the causal graph."""
+        if not self._llm_available():
+            return self._rule_based_root_cause(graph, error_node_id)
         context = self._build_error_context(graph, error_node_id)
         prompt = ROOT_CAUSE_ANALYSIS.format(**context)
         raw = self._call_llm(prompt)
         return self._extract_json(raw)
+
+    def _llm_available(self) -> bool:
+        return self.provider in ("anthropic", "openai") and bool(self.api_key)
+
+    def _rule_based_root_cause(self, graph: CausalGraph, error_node_id: Optional[str]) -> dict:
+        """Graph-derived root cause analysis for when no LLM is configured.
+
+        The causal chain already carries the answer; turn it into concrete
+        findings instead of N/A placeholders.
+        """
+        from query.root_cause import RootCauseQuery
+
+        chain: List[dict] = []
+        if error_node_id and graph.has_node(error_node_id):
+            chain = RootCauseQuery(graph).get_root_cause_chain(error_node_id)
+
+        error_node = graph.get_node(error_node_id) if error_node_id else None
+        symptom = ""
+        if error_node is not None:
+            where = f"{os.path.basename(error_node.file_path)}:{error_node.line_number}"
+            code = (error_node.code_content or "").strip()
+            symptom = f"{code} — raised at {where}"
+
+        if not chain:
+            return {
+                "symptom": symptom or (error_info or "Error at the specified location"),
+                "direct_cause": "No causal chain could be traced from the error line",
+                "root_cause": "Unknown — the error line has no traced dependencies in the graph",
+                "related_nodes": [],
+                "fix_suggestion": "Run with dynamic tracing enabled so the execution path is recorded",
+                "confidence": 0.3,
+                "source": "rule_based",
+            }
+
+        root = chain[-1]
+        root_code = (root.get("code_content") or "").strip()
+        if root["node_type"] == "CONFIG":
+            root_cause = f"Configuration value {root['node_id']} — the bug is in configuration, not in code"
+            fix_suggestion = f"Correct {root['node_id'].split(':', 1)[1]} in the config file"
+        else:
+            where = f"{os.path.basename(root['file_path'])}:{root['line_number']}"
+            root_cause = f"{root_code} ({where})"
+            fix_suggestion = f"Review line {root['line_number']} in {os.path.basename(root['file_path'])}"
+
+        direct = chain[1] if len(chain) > 1 else None
+        direct_cause = (
+            (direct.get("code_content") or "").strip()
+            if direct
+            else "Directly raised by the error line itself"
+        )
+
+        return {
+            "symptom": symptom or (error_info or "Error at the specified location"),
+            "direct_cause": direct_cause,
+            "root_cause": root_cause,
+            "related_nodes": [link["node_id"] for link in chain],
+            "fix_suggestion": fix_suggestion,
+            "confidence": 0.8 if len(chain) >= 3 else 0.6,
+            "source": "rule_based",
+        }
 
     def explain_code_existence(
         self,
