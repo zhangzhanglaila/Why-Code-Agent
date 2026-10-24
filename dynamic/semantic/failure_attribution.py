@@ -6,11 +6,20 @@ Detects:
 - Stale mutations (write-only variables)
 - Infinite loops (repeating state)
 - Unexpected control flow divergence
+
+All user-facing text is plain Chinese: this report is read by people who
+do not read code.
 """
 
 from __future__ import annotations
 import re
 from typing import List, Dict, Any
+
+_SEVERITY_ORDER = ['healthy', 'warning', 'error', 'critical']
+
+
+def _worse(current: str, candidate: str) -> str:
+    return candidate if _SEVERITY_ORDER.index(candidate) > _SEVERITY_ORDER.index(current) else current
 
 
 class FailureAttribution:
@@ -39,14 +48,14 @@ class FailureAttribution:
 
         for key, indices in state_hashes.items():
             if len(indices) >= 3:
-                severity = max(severity, 'error', key=lambda x: ['healthy', 'warning', 'error', 'critical'].index(x))
+                severity = _worse(severity, 'error')
                 findings.append({
                     'type': 'infinite_loop',
                     'severity': 'error',
-                    'title': 'Potential infinite loop detected',
-                    'description': f'Variable state repeats at steps {indices[:5]} — execution may not terminate.',
+                    'title': '像是死循环',
+                    'description': f'第 {indices[:5]} 步的运行状态一模一样地重复出现了 —— 照这样下去循环停不下来。',
                     'steps': indices[:10],
-                    'suggestion': 'Check loop termination condition and ensure loop variable is being updated.',
+                    'suggestion': '检查循环的结束条件，确认循环计数真的在往前走。',
                 })
 
         # 2. Detect recursion without base case
@@ -61,24 +70,24 @@ class FailureAttribution:
         decreases = sum(1 for i in range(1, len(depth_sequence)) if depth_sequence[i] < depth_sequence[i-1])
 
         if max_depth > 5 and decreases == 0:
-            severity = max(severity, 'critical', key=lambda x: ['healthy', 'warning', 'error', 'critical'].index(x))
+            severity = _worse(severity, 'critical')
             findings.append({
                 'type': 'recursion_no_base',
                 'severity': 'critical',
-                'title': 'Recursion without base case',
-                'description': f'Call depth increases to {max_depth} with no returns — missing base case or infinite recursion.',
+                'title': '递归停不下来',
+                'description': f'调用一层套一层，最深到了 {max_depth} 层却从没有返回 —— 缺少让它停下来的条件。',
                 'steps': [i for i, d in enumerate(depth_sequence) if d > 3],
-                'suggestion': 'Add a base case to terminate recursion.',
+                'suggestion': '补一个"到什么时候就停"的条件。',
             })
         elif max_depth > 3 and decreases < increases * 0.3:
-            severity = max(severity, 'warning', key=lambda x: ['healthy', 'warning', 'error', 'critical'].index(x))
+            severity = _worse(severity, 'warning')
             findings.append({
                 'type': 'deep_recursion',
                 'severity': 'warning',
-                'title': 'Deep recursion detected',
-                'description': f'Recursion depth reaches {max_depth} with few returns — may hit stack limit.',
+                'title': '递归套得太深',
+                'description': f'调用最深到 {max_depth} 层，返回的却很少 —— 层数太多可能会撑爆内存。',
                 'steps': [i for i, d in enumerate(depth_sequence) if d > 3],
-                'suggestion': 'Consider iterative approach or memoization.',
+                'suggestion': '考虑换成循环来写，或者把中间结果记下来别重复算。',
             })
 
         # 3. Detect stale mutations
@@ -107,14 +116,14 @@ class FailureAttribution:
         for var, writes in var_writes.items():
             reads = var_reads.get(var, set())
             if writes and not reads and len(writes) >= 2:
-                severity = max(severity, 'warning', key=lambda x: ['healthy', 'warning', 'error', 'critical'].index(x))
+                severity = _worse(severity, 'warning')
                 findings.append({
                     'type': 'stale_mutation',
                     'severity': 'warning',
-                    'title': f'Stale mutation: `{var}`',
-                    'description': f'Variable `{var}` is written {len(writes)} times but never read.',
+                    'title': f'{var} 白写了',
+                    'description': f'{var} 被更新了 {len(writes)} 次，但从来没有被用过。',
                     'steps': writes[:5],
-                    'suggestion': f'Either use `{var}` in the output or remove the unnecessary writes.',
+                    'suggestion': f'要么在结果里用上 {var}，要么这些更新是多余的。',
                 })
 
         # 4. Detect type instability
@@ -128,46 +137,50 @@ class FailureAttribution:
                     var_types[name]['types'].add(t)
                     var_types[name]['steps'].append(step.get('index', 0))
 
+        _TYPE_NAMES = {'int': '整数', 'float': '小数', 'str': '文本', 'list': '列表',
+                       'dict': '字典', 'set': '集合', 'tuple': '元组', 'bool': '真假值',
+                       'NoneType': '空值'}
         for name, info in var_types.items():
             if len(info['types']) > 1:
                 type_list = list(info['types'])
                 acceptable = {('int', 'float'), ('float', 'int'), ('NoneType', 'int'), ('NoneType', 'str')}
                 pair = (type_list[0], type_list[1]) if len(type_list) == 2 else None
                 if pair and pair not in acceptable and (pair[1], pair[0]) not in acceptable:
-                    severity = max(severity, 'warning', key=lambda x: ['healthy', 'warning', 'error', 'critical'].index(x))
+                    severity = _worse(severity, 'warning')
+                    type_names = ' → '.join(_TYPE_NAMES.get(t, t) for t in type_list)
                     findings.append({
                         'type': 'type_instability',
                         'severity': 'warning',
-                        'title': f'Type instability: `{name}`',
-                        'description': f'Variable `{name}` changes type from {" to ".join(type_list)}.',
+                        'title': f'{name} 一会是一种东西，一会是另一种',
+                        'description': f'{name} 的类型从 {type_names} 变来变去，容易出意外的错。',
                         'steps': info['steps'][:5],
-                        'suggestion': f'Ensure `{name}` maintains consistent type.',
+                        'suggestion': f'让 {name} 自始至终装同一种东西。',
                     })
 
         # 5. Performance anomalies
         if len(steps) > 100:
-            severity = max(severity, 'warning', key=lambda x: ['healthy', 'warning', 'error', 'critical'].index(x))
+            severity = _worse(severity, 'warning')
             findings.append({
                 'type': 'performance',
                 'severity': 'warning',
-                'title': 'High execution step count',
-                'description': f'Execution has {len(steps)} steps — may indicate inefficient algorithm.',
+                'title': '步数特别多',
+                'description': f'这次运行一共 {len(steps)} 步 —— 可能是办法不够快。',
                 'steps': [],
-                'suggestion': 'Consider memoization, early termination, or more efficient data structures.',
+                'suggestion': '看看能不能少算重复的、提前收工，或者换个更省事的存法。',
             })
 
         # Generate summary
         if not findings:
-            summary = 'Execution looks healthy — no anomalies detected.'
+            summary = '这次运行一切正常，没发现可疑的地方。'
         else:
             critical = sum(1 for f in findings if f['severity'] == 'critical')
             errors = sum(1 for f in findings if f['severity'] == 'error')
             warnings = sum(1 for f in findings if f['severity'] == 'warning')
             parts = []
-            if critical: parts.append(f'{critical} critical')
-            if errors: parts.append(f'{errors} errors')
-            if warnings: parts.append(f'{warnings} warnings')
-            summary = f'Found {", ".join(parts)} — execution may have issues.'
+            if critical: parts.append(f'{critical} 个严重问题')
+            if errors: parts.append(f'{errors} 个错误')
+            if warnings: parts.append(f'{warnings} 个可疑点')
+            summary = f'发现 {"、".join(parts)}，这次运行可能有问题。'
 
         return {
             'success': True,

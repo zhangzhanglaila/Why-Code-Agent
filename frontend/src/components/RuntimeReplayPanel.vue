@@ -312,7 +312,7 @@ function getCausalRole(stepIdx: number): string {
     <!-- Empty state -->
     <div v-if="totalSteps === 0" class="replay-empty">
       <div class="empty-icon">▶</div>
-      <p>No execution data to replay</p>
+      <p>还没有可以回放的运行记录</p>
     </div>
 
     <template v-else>
@@ -321,19 +321,15 @@ function getCausalRole(stepIdx: number): string {
         <div class="stat-row">
           <span class="stat">
             <span class="stat-value">{{ totalSteps }}</span>
-            <span class="stat-label">steps</span>
+            <span class="stat-label">小步</span>
           </span>
           <span class="stat">
             <span class="stat-value">{{ execStats.totalVars }}</span>
-            <span class="stat-label">variables</span>
+            <span class="stat-label">个东西在变</span>
           </span>
           <span class="stat">
             <span class="stat-value">{{ execStats.totalChanges }}</span>
-            <span class="stat-label">mutations</span>
-          </span>
-          <span class="stat">
-            <span class="stat-value">{{ execStats.maxDepth }}</span>
-            <span class="stat-label">max depth</span>
+            <span class="stat-label">次变化</span>
           </span>
         </div>
       </div>
@@ -341,13 +337,13 @@ function getCausalRole(stepIdx: number): string {
       <!-- Playback controls -->
       <div class="playback-bar">
         <div class="transport-controls">
-          <button class="transport-btn" @click="goToStart" title="Start (Home)">⏮</button>
-          <button class="transport-btn" @click="stepBackward" title="Step ← (←)">⏪</button>
-          <button class="transport-btn play-btn" :class="{ playing: isPlaying }" @click="togglePlay" title="Play/Pause (Space)">
+          <button class="transport-btn" @click="goToStart" title="回到开头（Home）">⏮</button>
+          <button class="transport-btn" @click="stepBackward" title="上一步（←）">⏪</button>
+          <button class="transport-btn play-btn" :class="{ playing: isPlaying }" @click="togglePlay" title="播放/暂停（空格）">
             {{ isPlaying ? '⏸' : '▶' }}
           </button>
-          <button class="transport-btn" @click="stepForward" title="Step → (→)">⏩</button>
-          <button class="transport-btn" @click="goToEnd" title="End (End)">⏭</button>
+          <button class="transport-btn" @click="stepForward" title="下一步（→）">⏩</button>
+          <button class="transport-btn" @click="goToEnd" title="跳到结尾（End）">⏭</button>
         </div>
 
         <!-- Timeline scrubber -->
@@ -394,9 +390,9 @@ function getCausalRole(stepIdx: number): string {
         <!-- Column 1: Code with line highlighting -->
         <div class="code-column">
           <div class="column-header">
-            <span class="column-title">Control Flow</span>
+            <span class="column-title">代码走到哪</span>
             <span v-if="lineJumps.isJump" class="jump-badge">
-              JUMP: L{{ lineJumps.from }} → L{{ lineJumps.to }}
+              跳转：第 {{ lineJumps.from }} 行 → 第 {{ lineJumps.to }} 行
             </span>
           </div>
           <div class="code-view" ref="codeViewEl">
@@ -422,9 +418,9 @@ function getCausalRole(stepIdx: number): string {
         <!-- Column 2: Variable state diff -->
         <div class="vars-column">
           <div class="column-header">
-            <span class="column-title">State Diff</span>
+            <span class="column-title">什么东西变了</span>
             <span class="change-count">
-              {{ varChanges.filter(v => v.type !== 'unchanged').length }} changed
+              {{ varChanges.filter(v => v.type !== 'unchanged').length }} 个有变化
             </span>
           </div>
           <div class="vars-list">
@@ -457,7 +453,7 @@ function getCausalRole(stepIdx: number): string {
         <!-- Column 3: Event narration + execution context -->
         <div class="context-column">
           <div class="column-header">
-            <span class="column-title">Execution Context</span>
+            <span class="column-title">这一步在干嘛</span>
           </div>
 
           <!-- Event type badge -->
@@ -490,16 +486,14 @@ function getCausalRole(stepIdx: number): string {
             <div v-if="eventNarration.pointerMove" class="pointer-move">
               <span class="pointer-icon">→</span>
               <span class="pointer-text">
-                {{ eventNarration.pointerMove.pointer }}
-                {{ eventNarration.pointerMove.via }}
-                {{ eventNarration.pointerMove.to_object }}
+                {{ eventNarration.pointerMove.pointer }} 现在指着 {{ eventNarration.pointerMove.to_object }}
               </span>
             </div>
           </div>
 
-          <!-- Call stack depth -->
-          <div class="depth-section">
-            <div class="depth-label">Call Depth</div>
+          <!-- Call stack depth: only meaningful when functions nest -->
+          <div v-if="execStats.maxDepth > 1" class="depth-section">
+            <div class="depth-label">函数套了几层</div>
             <div class="depth-bar">
               <div
                 class="depth-fill"
@@ -511,7 +505,7 @@ function getCausalRole(stepIdx: number): string {
 
           <!-- Changed variables summary -->
           <div v-if="currentStep?.changed?.length || currentStep?.new_vars?.length" class="changes-section">
-            <div class="changes-title">This step mutates:</div>
+            <div class="changes-title">这一步更新了：</div>
             <div class="changes-list">
               <span v-for="v in (currentStep?.changed || [])" :key="'c-' + v" class="change-chip changed">
                 {{ v }}
@@ -543,8 +537,8 @@ function getCausalRole(stepIdx: number): string {
       <div v-if="causalChainLinks.length > 0" class="causal-bar">
         <div class="causal-header">
           <span class="causal-icon">🔗</span>
-          <span class="causal-title">Causal Chain</span>
-          <span class="causal-distance">distance: {{ causalDistance }}</span>
+          <span class="causal-title">结果是怎么来的</span>
+          <span class="causal-distance">从起点到结果隔了 {{ causalDistance }} 步</span>
         </div>
 
         <!-- Chain links: light up from RESULT back to ORIGIN on arrival -->
@@ -556,12 +550,12 @@ function getCausalRole(stepIdx: number): string {
             :style="{ '--reveal-delay': `${Math.max(0, causalChainLinks.length - 1 - i) * 90}ms` }"
             @click="replayStep = link.step"
           >
-            <span class="link-role">{{ link.role === 'root_cause' ? 'ROOT' : link.role === 'failure_point' ? 'FAIL' : link.role === 'origin' ? 'ORIGIN' : link.role === 'result' ? 'RESULT' : '→' }}</span>
+            <span class="link-role">{{ link.role === 'root_cause' ? '根因' : link.role === 'failure_point' ? '出问题' : link.role === 'origin' ? '起点' : link.role === 'result' ? '结果' : '经过' }}</span>
             <span class="link-var">{{ link.var }}</span>
             <span class="link-eq">=</span>
             <span class="link-value">{{ link.value?.slice(0, 20) }}</span>
-            <span class="link-step">step {{ link.step }}</span>
-            <span class="link-line">L{{ link.line }}</span>
+            <span class="link-step">第 {{ link.step }} 步</span>
+            <span class="link-line">第 {{ link.line }} 行</span>
           </div>
         </div>
 
@@ -576,7 +570,7 @@ function getCausalRole(stepIdx: number): string {
         <div v-if="divergencePoint" class="divergence-point">
           <span class="divergence-icon">⚠</span>
           <span class="divergence-text">
-            Divergence at step {{ divergencePoint.step }}: `{{ divergencePoint.var }}` = {{ divergencePoint.value }}
+            从这里开始跑偏（第 {{ divergencePoint.step }} 步）：{{ divergencePoint.var }} = {{ divergencePoint.value }}
           </span>
         </div>
       </div>
@@ -587,7 +581,7 @@ function getCausalRole(stepIdx: number): string {
           <span class="diag-icon" :style="{ color: SEVERITY_COLORS[severity] }">
             {{ severity === 'critical' ? '🚨' : severity === 'error' ? '⚠️' : '💡' }}
           </span>
-          <span class="diag-title">Failure Attribution</span>
+          <span class="diag-title">运行诊断</span>
           <span class="diag-severity" :style="{ color: SEVERITY_COLORS[severity] }">
             {{ SEVERITY_LABELS[severity] }}
           </span>
@@ -613,7 +607,7 @@ function getCausalRole(stepIdx: number): string {
               💡 {{ finding.suggestion }}
             </div>
             <div v-if="finding.steps?.length" class="finding-steps">
-              Steps: {{ finding.steps.slice(0, 5).join(', ') }}{{ finding.steps.length > 5 ? '...' : '' }}
+              涉及第 {{ finding.steps.slice(0, 5).join('、') }} 步{{ finding.steps.length > 5 ? ' 等' : '' }}
             </div>
           </div>
         </div>

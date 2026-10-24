@@ -254,8 +254,17 @@ class CausalChainEngine:
         )
 
         is_exception = failure.get('type') == 'exception'
-        origin_label = 'Root cause' if is_exception else 'Origin'
-        end_label = 'Failure point' if is_exception else 'Final value'
+        origin_label = '根因' if is_exception else '起点'
+        end_label = '出问题的地方' if is_exception else '最终结果'
+
+        def disp(name: str) -> str:
+            # SSA version suffixes (a#3) are internal bookkeeping — display
+            # the plain variable name.
+            return name.split('#', 1)[0]
+
+        def short(value: str, max_len: int = 30) -> str:
+            value = str(value)
+            return value if len(value) <= max_len else value[:max_len] + '…'
 
         edge_lookup: Dict[str, list] = {}
         for e in edges:
@@ -263,27 +272,31 @@ class CausalChainEngine:
 
         chain_versions = {link.get('version', link['var']) for link in chain}
 
-        def disp(name: str) -> str:
-            # SSA version suffixes (a#3) are internal bookkeeping — display
-            # the plain variable name.
-            return name.split('#', 1)[0]
-
         sentences = []
         for i, link in enumerate(chain):
             ver = link.get('version', link['var'])
             preds_in_chain = [p for p in edge_lookup.get(ver, []) if p in chain_versions]
+            name = disp(ver)
             if i == 0 and not preds_in_chain:
-                sentences.append(f'{origin_label}: `{disp(ver)}` = {link["value"]} at step {link["step"]} (line {link["line"]})')
+                sentences.append(
+                    f'{origin_label}：{name} 一开始的值是 {short(link["value"])}（第 {link["step"]} 步，第 {link["line"]} 行）'
+                )
             elif i == len(chain) - 1:
                 if preds_in_chain:
-                    sentences.append(f'{end_label}: `{disp(ver)}` (← {", ".join(disp(p) for p in preds_in_chain)}) at step {link["step"]} (line {link["line"]})')
+                    sentences.append(
+                        f'{end_label}：{name}（来自 {", ".join(disp(p) for p in preds_in_chain)}，第 {link["step"]} 步）'
+                    )
                 else:
-                    sentences.append(f'{end_label}: `{disp(ver)}` at step {link["step"]} (line {link["line"]})')
+                    sentences.append(f'{end_label}：{name}（第 {link["step"]} 步）')
             else:
                 if preds_in_chain:
-                    sentences.append(f'`{disp(ver)}` (← {", ".join(disp(p) for p in preds_in_chain)}) via `{link["code"][:50]}`')
+                    sentences.append(
+                        f'{name} 来自 {", ".join(disp(p) for p in preds_in_chain)} —— {link["code"][:50]}'
+                    )
                 else:
-                    sentences.append(f'`{disp(ver)}` = {link["value"]} via `{link["code"][:50]}`')
+                    sentences.append(
+                        f'{name} 变成 {short(link["value"])} —— {link["code"][:50]}'
+                    )
 
         causal_distance = len(chain)
 
