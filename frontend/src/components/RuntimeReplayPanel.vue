@@ -280,10 +280,22 @@ function findingStepsInRange(finding: any): boolean {
 
 // ─── Causal Chain ────────────────────────────────────────────────
 const causal = computed(() => store.causalChain)
-const causalChainLinks = computed(() => causal.value?.causal_chain || [])
+const causalChainLinks = computed<any[]>(() => causal.value?.causal_chain || [])
 const causalSentences = computed(() => causal.value?.causal_sentences || [])
 const causalDistance = computed(() => causal.value?.causal_distance || 0)
 const divergencePoint = computed(() => causal.value?.divergence_point)
+
+// Re-run the light-up each time a new chain arrives
+const chainRevealed = ref(false)
+watch(() => causalChainLinks.value.map((l: any) => `${l.var}@${l.step}:${l.role}`).join('|'), async () => {
+  if (!causalChainLinks.value.length) {
+    chainRevealed.value = false
+    return
+  }
+  chainRevealed.value = false
+  await nextTick()
+  requestAnimationFrame(() => { chainRevealed.value = true })
+}, { immediate: true })
 
 function isCausalStep(stepIdx: number): boolean {
   return causalChainLinks.value.some((l: any) => l.step === stepIdx)
@@ -396,8 +408,9 @@ function getCausalRole(stepIdx: number): string {
                 prev: prevStep?.line === i + 1 && currentStep?.line !== i + 1,
                 jumpTarget: lineJumps.isJump && lineJumps.to === i + 1,
                 jumpSource: lineJumps.isJump && lineJumps.from === i + 1,
-                causalRoot: causalChainLinks.some(l => l.line === i + 1 && l.role === 'root_cause'),
+                causalRoot: causalChainLinks.some(l => l.line === i + 1 && (l.role === 'root_cause' || l.role === 'origin')),
                 causalContrib: causalChainLinks.some(l => l.line === i + 1 && l.role === 'contributor'),
+                causalResult: causalChainLinks.some(l => l.line === i + 1 && (l.role === 'result' || l.role === 'failure_point')),
               }]"
             >
               <span class="line-num">{{ i + 1 }}</span>
@@ -534,12 +547,13 @@ function getCausalRole(stepIdx: number): string {
           <span class="causal-distance">distance: {{ causalDistance }}</span>
         </div>
 
-        <!-- Chain links -->
-        <div class="causal-chain">
+        <!-- Chain links: light up from RESULT back to ORIGIN on arrival -->
+        <div class="causal-chain" :class="{ revealed: chainRevealed }">
           <div
             v-for="(link, i) in causalChainLinks"
             :key="i"
             :class="['causal-link', `role-${link.role}`]"
+            :style="{ '--reveal-delay': `${Math.max(0, causalChainLinks.length - 1 - i) * 90}ms` }"
             @click="replayStep = link.step"
           >
             <span class="link-role">{{ link.role === 'root_cause' ? 'ROOT' : link.role === 'failure_point' ? 'FAIL' : link.role === 'origin' ? 'ORIGIN' : link.role === 'result' ? 'RESULT' : '→' }}</span>
@@ -1381,6 +1395,12 @@ function getCausalRole(stepIdx: number): string {
   padding-left: 5px;
 }
 
+.code-line.causalResult {
+  background: rgba(5, 150, 105, 0.08);
+  border-left: 3px solid #059669;
+  padding-left: 5px;
+}
+
 /* ─── Causal chain bar ────────────────────────────────── */
 .causal-bar {
   display: flex;
@@ -1431,6 +1451,20 @@ function getCausalRole(stepIdx: number): string {
   cursor: pointer;
   border-radius: 4px;
   transition: background 0.15s;
+  opacity: 0.18;
+}
+
+/* Light the chain up from the outcome back to its origin, one link at a
+   time. Animation (not transition) so hover feedback keeps no delay. */
+.causal-chain.revealed .causal-link {
+  animation: chainLightUp 0.4s ease both;
+  animation-delay: var(--reveal-delay, 0ms);
+}
+
+@keyframes chainLightUp {
+  from { opacity: 0.18; transform: translateX(10px); }
+  55% { opacity: 1; }
+  to { opacity: 1; transform: none; }
 }
 
 .causal-link:hover {
