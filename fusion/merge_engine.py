@@ -1,6 +1,7 @@
 """Merge static and dynamic causal graphs into a unified graph."""
 
 from __future__ import annotations
+import os
 from typing import Dict, List, Optional, Set
 
 from core.graph import CausalGraph
@@ -21,23 +22,54 @@ class MergeEngine:
         """Merge all graphs into a unified causal graph."""
         merged = CausalGraph()
 
-        # 1. Static graph as base
-        merged.merge_from(static_graph)
+        # 1. Static graph as base. Every input is normalized first: the static
+        # walk and config linker build relative "file:line" ids while the
+        # runtime tracer uses absolute ones. Without normalization the same
+        # code line exists as several disconnected node copies and the graphs
+        # never actually fuse.
+        merged.merge_from(self._normalize_graph(static_graph))
 
         # 2. Merge config influence
         if config_graph:
-            merged.merge_from(config_graph)
+            merged.merge_from(self._normalize_graph(config_graph))
 
         # 3. Merge dynamic traces
         if dynamic_graphs:
             for dg in dynamic_graphs:
-                self._merge_dynamic(merged, dg)
+                self._merge_dynamic(merged, self._normalize_graph(dg))
 
         # 4. Merge exception graph
         if exception_graph:
-            self._merge_exception(merged, exception_graph)
+            self._merge_exception(merged, self._normalize_graph(exception_graph))
 
         return merged
+
+    def _normalize_graph(self, graph: CausalGraph) -> CausalGraph:
+        """Rewrite file:line node ids to absolute paths, keeping config ids."""
+        id_map: Dict[str, str] = {}
+
+        def nid(node_id: str) -> str:
+            if node_id not in id_map:
+                id_map[node_id] = self._normalize_id(node_id)
+            return id_map[node_id]
+
+        out = CausalGraph()
+        for node in graph.nodes.values():
+            copy = CodeNode.from_dict(node.to_dict())
+            copy.node_id = nid(node.node_id)
+            copy.file_path = os.path.abspath(node.file_path) if node.file_path else node.file_path
+            out.add_node(copy)
+        for src, dst, etype, props in graph.edges:
+            out.add_edge(nid(src), nid(dst), etype, props)
+        return out
+
+    def _normalize_id(self, node_id: str) -> str:
+        if node_id.startswith("config:"):
+            return node_id
+        file_path, sep, line = node_id.rpartition(":")
+        if not sep or not line.isdigit():
+            return node_id
+        return f"{os.path.abspath(file_path)}:{line}"
 
     def _merge_dynamic(self, base: CausalGraph, dynamic: CausalGraph) -> None:
         """Merge dynamic trace graph, linking runtime edges to static nodes."""

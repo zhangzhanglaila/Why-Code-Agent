@@ -114,7 +114,7 @@ def run_analysis(
             print(f"  Confidence: {root_cause.get('confidence', 'N/A')}")
 
             # Query causal chain
-            query = RootCauseQuery(fused_graph)
+            query = RootCauseQuery(fused_graph, project_root=project_path)
             chain_display = query.get_full_chain_display(error_node_id)
             print(f"\n{chain_display}")
             results["chain"] = query.get_root_cause_chain(error_node_id)

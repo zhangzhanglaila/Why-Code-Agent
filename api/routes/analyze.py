@@ -54,7 +54,7 @@ async def analyze(req: AnalyzeRequest):
         if req.error_line:
             node_id = f"{tmp_path}:{req.error_line}"
             if graph.has_node(node_id):
-                query = RootCauseQuery(graph)
+                query = RootCauseQuery(graph, project_root=os.path.dirname(tmp_path))
                 error_chain = query.get_root_cause_chain(node_id)
 
         viz = GraphVisualizer()
