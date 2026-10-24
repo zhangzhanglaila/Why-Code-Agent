@@ -217,10 +217,34 @@ function onKeydown(e: KeyboardEvent) {
   if (e.key === 'End') { e.preventDefault(); goToEnd() }
 }
 
-// Auto-start when data arrives
+// Auto-start when the replay tab opens with fresh data — the story should
+// start playing on its own, not sit behind a paused play button. Each new
+// analysis (or different code) gets exactly one automatic run.
+let autoPlayedFor = ''
 watch([totalSteps, () => store.activeTab], ([n, tab]) => {
-  if (n > 0 && tab === 'replay' && isPlaying.value) startPlay()
+  if (n > 0 && tab === 'replay') {
+    const identity = `${store.analysisCode}\u0000${store.analysisFuncName}\u0000${n}`
+    if (autoPlayedFor !== identity) {
+      autoPlayedFor = identity
+      replayStep.value = 0
+      startPlay()
+    }
+  }
 }, { immediate: true })
+
+// Keep the executed line in view while the movie runs
+const codeViewEl = ref<HTMLElement | null>(null)
+watch(replayStep, async () => {
+  await nextTick()
+  const view = codeViewEl.value
+  if (!view) return
+  const el = view.querySelector('.code-line.active') as HTMLElement | null
+  if (!el) return
+  const top = el.offsetTop
+  if (top < view.scrollTop + 24 || top > view.scrollTop + view.clientHeight - 48) {
+    view.scrollTo({ top: Math.max(0, top - view.clientHeight / 3), behavior: 'smooth' })
+  }
+})
 
 // Sync from store
 watch(() => store.currentStep, (s) => {
@@ -315,7 +339,7 @@ function getCausalRole(stepIdx: number): string {
         </div>
 
         <!-- Timeline scrubber -->
-        <div class="scrubber-row">
+        <div class="scrubber-row" :class="{ playing: isPlaying }">
           <span class="step-counter">{{ replayStep + 1 }} / {{ totalSteps }}</span>
           <input
             type="range"
@@ -331,7 +355,10 @@ function getCausalRole(stepIdx: number): string {
               v-for="(s, i) in steps"
               :key="i"
               class="marker"
-              :class="{ changed: (s.changed || []).length > 0 || (s.new_vars || []).length > 0 }"
+              :class="{
+                changed: (s.changed || []).length > 0 || (s.new_vars || []).length > 0,
+                current: i === replayStep,
+              }"
               :style="{ left: `${(Number(i) / Math.max(1, totalSteps - 1)) * 100}%` }"
             />
           </div>
@@ -360,7 +387,7 @@ function getCausalRole(stepIdx: number): string {
               JUMP: L{{ lineJumps.from }} → L{{ lineJumps.to }}
             </span>
           </div>
-          <div class="code-view">
+          <div class="code-view" ref="codeViewEl">
             <div
               v-for="(line, i) in (store.code || '').split('\n')"
               :key="i"
@@ -747,6 +774,22 @@ function getCausalRole(stepIdx: number): string {
   height: 6px;
 }
 
+.marker.current {
+  background: var(--primary);
+  width: 3px;
+  height: 12px;
+  animation: markerPulse 1s ease-in-out infinite;
+}
+
+@keyframes markerPulse {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.4; }
+}
+
+.scrubber-row.playing .step-counter {
+  color: var(--primary);
+}
+
 .speed-control {
   display: flex;
   gap: 2px;
@@ -831,6 +874,7 @@ function getCausalRole(stepIdx: number): string {
   font-family: 'Cascadia Code', 'Fira Code', monospace;
   font-size: 14px;
   line-height: 1.6;
+  position: relative; /* offsetParent for active-line auto-scroll */
 }
 
 .code-line {
