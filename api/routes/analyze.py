@@ -57,6 +57,15 @@ async def analyze(req: AnalyzeRequest):
                 query = RootCauseQuery(graph, project_root=os.path.dirname(tmp_path))
                 error_chain = query.get_root_cause_chain(node_id)
 
+        # The temp filename is an implementation detail — node labels and
+        # responses should show a stable name instead of tmpAbCdEf.py.
+        for node in graph.nodes.values():
+            if node.file_path and os.path.abspath(node.file_path) == os.path.abspath(tmp_path):
+                node.file_path = "snippet.py"
+        for link in error_chain:
+            if link.get("file_path") and os.path.abspath(link["file_path"]) == os.path.abspath(tmp_path):
+                link["file_path"] = "snippet.py"
+
         viz = GraphVisualizer()
         viz.render(
             graph,

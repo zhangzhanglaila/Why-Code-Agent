@@ -7,7 +7,9 @@ const store = useAnalysisStore()
 const model = useSemanticModel()
 
 const resultPreview = computed(() => {
-  const value = store.insightResult?.result
+  const raw = store.insightResult?.result
+  // Backend wraps results as {value, type} — show the value, not the wrapper.
+  const value = raw != null && typeof raw === 'object' && 'value' in raw ? raw.value : raw
   if (value == null) return '无返回值'
   const text = typeof value === 'string' ? value : JSON.stringify(value)
   return text.length > 180 ? `${text.slice(0, 180)}...` : text
@@ -32,10 +34,13 @@ const processText = computed(() => {
 
 const coverage = computed(() => {
   const executedLines = new Set(model.steps.value.map(step => step.line).filter(Boolean))
+  // Definition lines (def/class/decorators) are context, not executable
+  // logic — counting them in the denominator fakes a coverage gap.
   const codeLines = store.analysisCode
     .split(/\r?\n/)
     .map((text, i) => ({ line: i + 1, text: text.trim() }))
     .filter(item => item.text && !item.text.startsWith('#'))
+    .filter(item => !/^(async\s+def|def|class|@)\b/.test(item.text))
   const total = Math.max(codeLines.length, executedLines.size, 1)
   const covered = codeLines.filter(item => executedLines.has(item.line)).length
   return {

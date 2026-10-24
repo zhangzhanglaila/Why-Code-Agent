@@ -516,7 +516,7 @@ function getCausalRole(stepIdx: number): string {
             @click="replayStep = link.step"
           >
             <span class="link-role">{{ link.role === 'root_cause' ? 'ROOT' : link.role === 'failure_point' ? 'FAIL' : link.role === 'origin' ? 'ORIGIN' : link.role === 'result' ? 'RESULT' : '→' }}</span>
-            <span class="link-var">`{{ link.version || link.var }}`</span>
+            <span class="link-var">{{ link.var }}</span>
             <span class="link-eq">=</span>
             <span class="link-value">{{ link.value?.slice(0, 20) }}</span>
             <span class="link-step">step {{ link.step }}</span>

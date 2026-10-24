@@ -15,7 +15,9 @@ function timeAgo(ts: number): string {
 }
 
 const resultPreview = computed(() => {
-  const value = store.insightResult?.result
+  const raw = store.insightResult?.result
+  // Backend wraps results as {value, type} — show the value, not the wrapper.
+  const value = raw != null && typeof raw === 'object' && 'value' in raw ? raw.value : raw
   if (value == null) return '无返回值'
   const text = typeof value === 'string' ? value : JSON.stringify(value)
   return text.length > 120 ? `${text.slice(0, 120)}...` : text

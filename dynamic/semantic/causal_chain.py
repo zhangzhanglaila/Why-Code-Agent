@@ -262,22 +262,28 @@ class CausalChainEngine:
             edge_lookup.setdefault(e['to'], []).append(e['from'])
 
         chain_versions = {link.get('version', link['var']) for link in chain}
+
+        def disp(name: str) -> str:
+            # SSA version suffixes (a#3) are internal bookkeeping — display
+            # the plain variable name.
+            return name.split('#', 1)[0]
+
         sentences = []
         for i, link in enumerate(chain):
             ver = link.get('version', link['var'])
             preds_in_chain = [p for p in edge_lookup.get(ver, []) if p in chain_versions]
             if i == 0 and not preds_in_chain:
-                sentences.append(f'{origin_label}: `{ver}` = {link["value"]} at step {link["step"]} (line {link["line"]})')
+                sentences.append(f'{origin_label}: `{disp(ver)}` = {link["value"]} at step {link["step"]} (line {link["line"]})')
             elif i == len(chain) - 1:
                 if preds_in_chain:
-                    sentences.append(f'{end_label}: `{ver}` (← {", ".join(preds_in_chain)}) at step {link["step"]} (line {link["line"]})')
+                    sentences.append(f'{end_label}: `{disp(ver)}` (← {", ".join(disp(p) for p in preds_in_chain)}) at step {link["step"]} (line {link["line"]})')
                 else:
-                    sentences.append(f'{end_label}: `{ver}` at step {link["step"]} (line {link["line"]})')
+                    sentences.append(f'{end_label}: `{disp(ver)}` at step {link["step"]} (line {link["line"]})')
             else:
                 if preds_in_chain:
-                    sentences.append(f'`{ver}` (← {", ".join(preds_in_chain)}) via `{link["code"][:50]}`')
+                    sentences.append(f'`{disp(ver)}` (← {", ".join(disp(p) for p in preds_in_chain)}) via `{link["code"][:50]}`')
                 else:
-                    sentences.append(f'`{ver}` = {link["value"]} via `{link["code"][:50]}`')
+                    sentences.append(f'`{disp(ver)}` = {link["value"]} via `{link["code"][:50]}`')
 
         causal_distance = len(chain)
 

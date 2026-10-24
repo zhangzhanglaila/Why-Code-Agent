@@ -9,6 +9,7 @@ from __future__ import annotations
 import inspect
 import os
 import sys
+import tempfile
 import traceback
 from typing import Any, Dict, Optional, Tuple
 
@@ -53,6 +54,14 @@ def prepare_execution(
     return module, func, timeline, result, func_file
 
 
+def _display_file(file_path: str) -> str:
+    """User-facing file name — analyzed snippets live in anonymous temp files
+    whose random names (tmpAbCdEf.py) mean nothing on screen."""
+    if file_path and os.path.dirname(os.path.abspath(file_path)) == tempfile.gettempdir():
+        return "snippet.py"
+    return os.path.basename(file_path or "")
+
+
 def build_steps_data(timeline: ExecutionTimeline) -> list:
     """Convert ExecutionTimeline to serializable step dicts."""
     steps_data = []
@@ -69,7 +78,7 @@ def build_steps_data(timeline: ExecutionTimeline) -> list:
             }
         steps_data.append({
             "index": step.step_index,
-            "file": os.path.basename(step.file_path),
+            "file": _display_file(step.file_path),
             "line": step.line_number,
             "code": step.code_line,
             "func": step.function_name,
