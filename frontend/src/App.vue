@@ -121,7 +121,14 @@ function onKeydown(e: KeyboardEvent) {
   }
 }
 
-onMounted(() => window.addEventListener('keydown', onKeydown))
+onMounted(() => {
+  window.addEventListener('keydown', onKeydown)
+  // First load: start the demo by itself. The fastest way to understand
+  // what this tool does is to watch it run once — no clicking required.
+  if (!store.hasResults && !store.loading) {
+    runAnalysis()
+  }
+})
 onUnmounted(() => window.removeEventListener('keydown', onKeydown))
 </script>
 

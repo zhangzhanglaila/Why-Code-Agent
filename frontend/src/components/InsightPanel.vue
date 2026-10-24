@@ -22,18 +22,7 @@ const resultPreview = computed(() => {
       <div class="welcome-main">
         <span class="eyebrow">Why-Code-Agent</span>
         <h2>看懂一段代码，不用会写代码</h2>
-        <p>选一个右上角的示例，点“分析代码”。系统会真的把这段代码运行一遍，用大白话告诉你它做了什么、每一步发生了什么、结果是怎么来的。</p>
-      </div>
-
-      <div class="start-grid">
-        <div class="start-card">
-          <strong>第 1 步：看总结</strong>
-          <span>“看懂这段代码”页用几句话讲清楚它做了什么、哪些东西在变。</span>
-        </div>
-        <div class="start-card">
-          <strong>第 2 步：看电影</strong>
-          <span>“一步一步回放”页会自动播放执行过程，代码走到哪、什么变了，一眼跟上。</span>
-        </div>
+        <p>系统会真的把这段代码运行一遍，用大白话告诉你它做了什么、每一步发生了什么、结果是怎么来的。选右上角的示例或粘贴你的代码，点“分析代码”。</p>
       </div>
 
     </section>
@@ -116,40 +105,6 @@ h2 {
   color: #64748b;
   font-size: 14px;
   line-height: 1.6;
-}
-
-.start-grid,
-.metric-grid {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
-  gap: 10px;
-}
-
-.start-card,
-.metric,
-.phase {
-  border: 1px solid #e2e8f0;
-  border-radius: 8px;
-  background: #ffffff;
-  padding: 12px;
-}
-
-.start-card {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-}
-
-.start-card strong,
-.phase strong {
-  color: #0f172a;
-}
-
-.start-card span,
-.phase span {
-  color: #64748b;
-  font-size: 13px;
-  line-height: 1.5;
 }
 
 .section-head {
