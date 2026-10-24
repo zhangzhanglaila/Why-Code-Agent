@@ -515,7 +515,7 @@ function getCausalRole(stepIdx: number): string {
             :class="['causal-link', `role-${link.role}`]"
             @click="replayStep = link.step"
           >
-            <span class="link-role">{{ link.role === 'root_cause' ? 'ROOT' : link.role === 'failure_point' ? 'FAIL' : '→' }}</span>
+            <span class="link-role">{{ link.role === 'root_cause' ? 'ROOT' : link.role === 'failure_point' ? 'FAIL' : link.role === 'origin' ? 'ORIGIN' : link.role === 'result' ? 'RESULT' : '→' }}</span>
             <span class="link-var">`{{ link.version || link.var }}`</span>
             <span class="link-eq">=</span>
             <span class="link-value">{{ link.value?.slice(0, 20) }}</span>
@@ -1408,6 +1408,16 @@ function getCausalRole(stepIdx: number): string {
   background: rgba(59, 130, 246, 0.04);
 }
 
+.causal-link.role-origin {
+  border-left: 3px solid #8b5cf6;
+  background: rgba(139, 92, 246, 0.04);
+}
+
+.causal-link.role-result {
+  border-left: 3px solid #059669;
+  background: rgba(5, 150, 105, 0.04);
+}
+
 .link-role {
   font-size: 14px;
   font-weight: 700;
@@ -1417,6 +1427,8 @@ function getCausalRole(stepIdx: number): string {
 
 .role-root_cause .link-role { color: #ef4444; }
 .role-failure_point .link-role { color: var(--primary); }
+.role-origin .link-role { color: #8b5cf6; }
+.role-result .link-role { color: #059669; }
 
 .link-var {
   color: #8b5cf6;

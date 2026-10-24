@@ -69,6 +69,15 @@ class CausalChainEngine:
                 write_versions.append(ver_name)
 
                 val = (step.get('vars') or {}).get(v, {}).get('value', '')
+                if val == '':
+                    # Some writes (for-loop variables, in-line mutations) only
+                    # become visible in the next snapshot — backfill from the
+                    # steps that follow.
+                    for later in steps[idx + 1:]:
+                        later_snap = (later.get('vars') or {}).get(v)
+                        if later_snap and later_snap.get('value', '') != '':
+                            val = later_snap.get('value')
+                            break
                 versions[ver_name] = {
                     'var': v, 'version': count, 'step': idx,
                     'value': val, 'code': code, 'line': line,
@@ -109,8 +118,15 @@ class CausalChainEngine:
     @staticmethod
     def backward_slice(
         target_step: int, target_var: str, dep_graph: dict, max_depth: int = 20,
+        is_exception: bool = False,
     ) -> list:
-        """Backward slice using SSA versioned graph."""
+        """Backward slice using SSA versioned graph.
+
+        Roles depend on the outcome: an exception flow marks its ends
+        root_cause/failure_point; a normal run marks them origin/result —
+        calling a working function's first assignment its "root cause" is
+        meaningless.
+        """
         versions = dep_graph['versions']
         edges = dep_graph['edges']
         current_version = dep_graph['current_version']
@@ -162,8 +178,12 @@ class CausalChainEngine:
 
         chain.sort(key=lambda x: x['step'])
         if chain:
-            chain[-1]['role'] = 'failure_point'
-            chain[0]['role'] = 'root_cause'
+            if is_exception:
+                chain[-1]['role'] = 'failure_point'
+                chain[0]['role'] = 'root_cause'
+            else:
+                chain[-1]['role'] = 'result'
+                chain[0]['role'] = 'origin'
         return chain
 
     @staticmethod
@@ -180,6 +200,7 @@ class CausalChainEngine:
             return {
                 'type': 'return', 'step': last_step.get('index', 0),
                 'code': code, 'line': last_step.get('line', 0), 'vars': return_vars,
+                'ast_reads': last_step.get('ast_reads', []),
             }
 
         for step in reversed(steps[-5:]):
@@ -210,6 +231,11 @@ class CausalChainEngine:
 
         if focus_var:
             target_var = focus_var
+        elif failure.get('type') == 'return' and failure.get('ast_reads'):
+            # The returned variable is the meaningful end of the story —
+            # `return memo` should trace memo, not whatever key happens to be
+            # last in the locals dict.
+            target_var = failure['ast_reads'][-1]
         elif failure.get('vars'):
             target_var = failure['vars'][-1]
         else:
@@ -222,7 +248,14 @@ class CausalChainEngine:
             else:
                 return {'success': False, 'error': 'Could not determine target variable'}
 
-        chain = CausalChainEngine.backward_slice(failure['step'], target_var, dep_graph)
+        chain = CausalChainEngine.backward_slice(
+            failure['step'], target_var, dep_graph,
+            is_exception=failure.get('type') == 'exception',
+        )
+
+        is_exception = failure.get('type') == 'exception'
+        origin_label = 'Root cause' if is_exception else 'Origin'
+        end_label = 'Failure point' if is_exception else 'Final value'
 
         edge_lookup: Dict[str, list] = {}
         for e in edges:
@@ -234,12 +267,12 @@ class CausalChainEngine:
             ver = link.get('version', link['var'])
             preds_in_chain = [p for p in edge_lookup.get(ver, []) if p in chain_versions]
             if i == 0 and not preds_in_chain:
-                sentences.append(f'Root cause: `{ver}` = {link["value"]} at step {link["step"]} (line {link["line"]})')
+                sentences.append(f'{origin_label}: `{ver}` = {link["value"]} at step {link["step"]} (line {link["line"]})')
             elif i == len(chain) - 1:
                 if preds_in_chain:
-                    sentences.append(f'Failure point: `{ver}` (← {", ".join(preds_in_chain)}) at step {link["step"]} (line {link["line"]})')
+                    sentences.append(f'{end_label}: `{ver}` (← {", ".join(preds_in_chain)}) at step {link["step"]} (line {link["line"]})')
                 else:
-                    sentences.append(f'Failure point: `{ver}` at step {link["step"]} (line {link["line"]})')
+                    sentences.append(f'{end_label}: `{ver}` at step {link["step"]} (line {link["line"]})')
             else:
                 if preds_in_chain:
                     sentences.append(f'`{ver}` (← {", ".join(preds_in_chain)}) via `{link["code"][:50]}`')
@@ -249,11 +282,14 @@ class CausalChainEngine:
         causal_distance = len(chain)
 
         divergence = None
-        for i, link in enumerate(chain):
-            val = link.get('value', '')
-            if val in ('None', '', '[]', '{}', '0', 'False') and i > 0:
-                divergence = link
-                break
+        if is_exception:
+            # A zero/empty value is only suspicious when something failed;
+            # flagging it on a healthy run is noise.
+            for i, link in enumerate(chain):
+                val = link.get('value', '')
+                if val in ('None', '', '[]', '{}', '0', 'False') and i > 0:
+                    divergence = link
+                    break
 
         fan_in: Dict[str, int] = {}
         for e in edges:

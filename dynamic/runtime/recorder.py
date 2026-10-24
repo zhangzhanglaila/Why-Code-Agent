@@ -440,7 +440,11 @@ class StateRecorder:
         self.skip_private = skip_private
 
         self._steps: List[ExecutionStep] = []
-        self._prev_locals: Dict[str, VariableSnapshot] = {}
+        # Per-frame state: line events fire BEFORE a line runs, so a diff
+        # between consecutive snapshots belongs to the previous step of the
+        # same frame — never to the event that observed it.
+        self._frame_prev_locals: Dict[int, Dict[str, VariableSnapshot]] = {}  # call_id → locals at last event
+        self._frame_last_step: Dict[int, ExecutionStep] = {}  # call_id → last step created in this frame
         self._step_index = 0
         self._active = False
         self._depth = 0
@@ -475,7 +479,8 @@ class StateRecorder:
     def start(self) -> None:
         self._active = True
         self._steps = []
-        self._prev_locals = {}
+        self._frame_prev_locals = {}
+        self._frame_last_step = {}
         self._step_index = 0
         self._depth = 0
         self._call_counter = 0
@@ -518,6 +523,10 @@ class StateRecorder:
         )
 
     def _should_trace(self, file_path: str) -> bool:
+        # Never trace the recorder itself — its internal state changes
+        # (e.g. stop()) are not part of the analyzed execution.
+        if file_path == os.path.abspath(__file__):
+            return False
         if self.target_files is None:
             return not any(skip in file_path for skip in [
                 "site-packages", "lib/python", "<frozen>", "__pycache__"
@@ -669,6 +678,8 @@ class StateRecorder:
 
         # Cleanup
         self._caller_snapshots.pop(call_id, None)
+        self._frame_prev_locals.pop(call_id, None)
+        self._frame_last_step.pop(call_id, None)
         self._depth = max(0, self._depth - 1)
         if self._call_stack:
             self._call_stack.pop()
@@ -701,10 +712,37 @@ class StateRecorder:
         if code_line.startswith("def ") or code_line.startswith("async def "):
             return
 
-        # Skip duplicate consecutive steps (same line + same depth — return double-fire)
+        # Resolve this frame's call id up front — per-frame diffing is keyed by it
+        current_call_id = self._frame_to_call_id.get(id(frame), self._call_stack[-1] if self._call_stack else 0)
+
+        # Capture locals
+        current_snapshots: Dict[str, VariableSnapshot] = {}
+        try:
+            for name, val in frame.f_locals.items():
+                if self.skip_private and name.startswith("_"):
+                    continue
+                if callable(val) and not isinstance(val, type):
+                    continue
+                if isinstance(val, type):
+                    continue
+
+                current_snapshots[name] = VariableSnapshot(
+                    name=name,
+                    value_repr=_safe_repr(val, self.max_value_len),
+                    value_type=_safe_type(val),
+                    memory_id=id(val),
+                    container_keys=_container_keys(val),
+                )
+        except Exception:
+            pass
+
+        # Skip duplicate consecutive steps (same line + same depth — return double-fire).
+        # The observed state still advances, so the per-frame snapshot must be updated
+        # even though no step is recorded.
         if self._steps:
             prev = self._steps[-1]
             if prev.line_number == line_no and prev.depth == self._depth and prev.function_name == func_name:
+                self._frame_prev_locals[current_call_id] = current_snapshots
                 return
 
         # ── Block scope tracking via indent ──
@@ -772,50 +810,42 @@ class StateRecorder:
 
         self._prev_indent = indent
 
-        # Capture locals
-        current_snapshots: Dict[str, VariableSnapshot] = {}
-        try:
-            for name, val in frame.f_locals.items():
-                if self.skip_private and name.startswith("_"):
-                    continue
-                if callable(val) and not isinstance(val, type):
-                    continue
-                if isinstance(val, type):
-                    continue
+        # ── Diff against the previous snapshot of THIS frame ──
+        # sys.settrace line events fire before the line executes, so the change
+        # between the previous snapshot and this one was produced by the line
+        # recorded just before — attach it to that step, not to this event.
+        prev_snapshots = self._frame_prev_locals.get(current_call_id)
+        target_step = self._frame_last_step.get(current_call_id)
 
-                current_snapshots[name] = VariableSnapshot(
-                    name=name,
-                    value_repr=_safe_repr(val, self.max_value_len),
-                    value_type=_safe_type(val),
-                    memory_id=id(val),
-                    container_keys=_container_keys(val),
-                )
-        except Exception:
-            pass
+        if prev_snapshots is None:
+            changed: List[str] = []
+            mutated: List[str] = []
+            rebound: List[str] = []
+            new_vars: List[str] = []
+            removed_vars: List[str] = []
+        else:
+            prev_names = set(prev_snapshots.keys())
+            curr_names = set(current_snapshots.keys())
 
-        # Compute diffs — distinguish mutation from rebind
-        prev_names = set(self._prev_locals.keys())
-        curr_names = set(current_snapshots.keys())
+            changed = []
+            mutated = []
+            rebound = []
+            for name in prev_names & curr_names:
+                old = prev_snapshots[name]
+                new = current_snapshots[name]
+                if old.value_repr != new.value_repr or old.memory_id != new.memory_id:
+                    changed.append(name)
+                    if old.memory_id == new.memory_id:
+                        # Same object, value changed → mutation (e.g., lst.append, dict[key] = val)
+                        mutated.append(name)
+                    else:
+                        # Different object → rebind (e.g., x = new_value)
+                        rebound.append(name)
 
-        changed = []
-        mutated = []
-        rebound = []
-        for name in prev_names & curr_names:
-            old = self._prev_locals[name]
-            new = current_snapshots[name]
-            if old.value_repr != new.value_repr or old.memory_id != new.memory_id:
-                changed.append(name)
-                if old.memory_id == new.memory_id:
-                    # Same object, value changed → mutation (e.g., lst.append, dict[key] = val)
-                    mutated.append(name)
-                else:
-                    # Different object → rebind (e.g., x = new_value)
-                    rebound.append(name)
+            new_vars = list(curr_names - prev_names)
+            removed_vars = list(prev_names - curr_names)
 
-        new_vars = list(curr_names - prev_names)
-        removed_vars = list(prev_names - curr_names)
-
-        # Match pending return values with caller's new variables
+        # Match pending return values with the caller's new variables
         if self._pending_return and new_vars:
             matched_call_ids = []
             for pending_call_id, pending_info in self._pending_return.items():
@@ -827,7 +857,7 @@ class StateRecorder:
                         for rb in self._return_bindings:
                             if rb.call_id == pending_call_id and rb.assigned_to is None:
                                 rb.assigned_to = var_name
-                                rb.caller_step = self._step_index
+                                rb.caller_step = target_step.step_index if target_step else self._step_index
                                 break
                         matched_call_ids.append(pending_call_id)
                         break
@@ -837,7 +867,7 @@ class StateRecorder:
         # Compute container deltas for mutated vars
         container_deltas = []
         for name in mutated:
-            old = self._prev_locals.get(name)
+            old = prev_snapshots.get(name) if prev_snapshots else None
             new = current_snapshots.get(name)
             if not old or not new or not old.container_keys or not new.container_keys:
                 continue
@@ -865,25 +895,39 @@ class StateRecorder:
             if len(delta) > 2:  # more than just var + type
                 container_deltas.append(delta)
 
+        # Attach the diff to the step whose line produced it
+        if target_step is not None:
+            target_step.changed_vars = changed
+            target_step.new_vars = new_vars
+            target_step.removed_vars = removed_vars
+            target_step.mutated_vars = mutated
+            target_step.rebound_vars = rebound
+            target_step.container_deltas = container_deltas
+            # Bump SSA versions for runtime mutations that AST Store context
+            # cannot see (e.g., lst.append(x) — the line has no assignment).
+            # Skip vars already version-bumped by that step's own AST writes.
+            for v in mutated:
+                key = (current_call_id, v)
+                last = self._last_write_by_var.get(key)
+                if last and last["step"] >= target_step.step_index:
+                    continue
+                prev_ver = last.get("version", 0) if last else 0
+                self._last_write_by_var[key] = {"step": target_step.step_index, "version": prev_ver + 1}
+
         # Detect references between tracked vars
         alias_groups = self._detect_references(current_snapshots, frame)
-
-        # Use frame-based call_id if available, fall back to call stack
-        current_call_id = self._frame_to_call_id.get(id(frame), self._call_stack[-1] if self._call_stack else 0)
 
         # ── AST read/write extraction + SSA versioning + RAW edges ──
         ast_rw = _extract_reads_writes(code_line)
         ast_reads = ast_rw["reads"]
         ast_writes_raw = ast_rw["writes"]
 
-        # For SSA versioning, use AST writes as the primary signal.
-        # The `changed` list from sys.settrace has a one-step delay and is unreliable.
-        # Trust AST Store context completely — it knows which vars are being assigned,
-        # even if sys.settrace hasn't seen them in locals yet (fires BEFORE execution).
-        actual_writes = list(ast_writes_raw)  # AST writes are authoritative
-        for v in mutated:
-            if v not in actual_writes and v in current_snapshots:
-                actual_writes.append(v)
+        # AST Store context is authoritative for which vars THIS line assigns —
+        # it knows the target even though the line has not executed yet (line
+        # events fire before execution). Runtime-only mutations (append/pop on
+        # a line without assignment) are version-bumped where the diff is
+        # attached to that line's step, above.
+        actual_writes = list(ast_writes_raw)
 
         # IMPORTANT: Build RAW edges BEFORE bumping write versions.
         # For `a, b = b, a + b`, both `a` and `b` are reads AND writes.
@@ -929,13 +973,16 @@ class StateRecorder:
             code_line=code_line,
             function_name=func_name,
             variables=current_snapshots,
-            changed_vars=changed,
-            new_vars=new_vars,
-            removed_vars=removed_vars,
-            mutated_vars=mutated,
-            rebound_vars=rebound,
+            # The diff observed at this event belongs to the previous step of
+            # this frame (already attached there). This step's own effect is
+            # filled in by the next event in the same frame.
+            changed_vars=[],
+            new_vars=[],
+            removed_vars=[],
+            mutated_vars=[],
+            rebound_vars=[],
             alias_groups=alias_groups,
-            container_deltas=container_deltas,
+            container_deltas=[],
             depth=self._depth,
             call_id=current_call_id,
             indent=indent,
@@ -946,7 +993,8 @@ class StateRecorder:
         )
 
         self._steps.append(step)
-        self._prev_locals = current_snapshots
+        self._frame_prev_locals[current_call_id] = current_snapshots
+        self._frame_last_step[current_call_id] = step
         self._step_index += 1
 
     def _detect_references(
