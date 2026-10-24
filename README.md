@@ -38,15 +38,24 @@ raise RuntimeError(f"Token expired immediately! TTL={ttl}s is invalid")
 **Why-Code-Agent 输出**：
 
 ```
-因果链（报错 → 根因）：
+  Symptom: raise RuntimeError(f"Token expired immediately! TTL={ttl}s is invalid") — raised at auth.py:37
+  Direct cause: return is_valid
+  Root cause: Configuration value config:auth.token_ttl — the bug is in configuration, not in code
+  Confidence: 0.8
 
-  auth.py:37    raise RuntimeError(...)        ← 报错在这里
-  token.py:22   return is_valid
-  token.py:21   is_valid = current_time < expires_at
-  token.py:8    token_data = { ... expires_at: time.time() + ttl ... }
-  auth.py:33    token = create_token(username, ttl)
-  auth.py:22    ttl = config["auth"]["token_ttl"]    ← 读取配置
-  config.yaml   auth.token_ttl = -300                ← 根因在这里
+=== Causal Chain (error → root cause) ===
+
+   auth.py:37: raise RuntimeError(f"Token expired immediately! TTL={ttl}s is invalid")
+     token.py:22: return is_valid [RUNTIME_TRACE]
+       token.py:21: is_valid = current_time < expires_at    # Always False when ttl is negative [RUNTIME_TRACE]
+         token.py:20: expires_at = token_data.get("expires_at", 0) [DATA_DEPENDENCY]
+           token.py:8: token_data = { [DATA_DEPENDENCY]
+             auth.py:33: token = create_token(username, ttl) [RUNTIME_TRACE]
+               auth.py:22: ttl = config["auth"]["token_ttl"]       # reads negative TTL from config [DATA_DEPENDENCY]
+              🎯 config:auth.token_ttl: auth.token_ttl = -300 [CONFIG_INFLUENCE]
+
+Root cause: config:auth.token_ttl
+  auth.token_ttl = -300
 ```
 
 Bug 在 **config.yaml**，不在代码。`token_ttl: -300` 导致 Token 创建即过期。
@@ -145,7 +154,7 @@ export ANTHROPIC_API_KEY=sk-...   # Claude
 export OPENAI_API_KEY=sk-...      # GPT-4
 ```
 
-未设置 API Key 时使用 mock 响应，可正常运行 Demo。
+未设置 API Key 时使用内置规则推理（直接从因果图生成结论），可正常运行 Demo。
 
 ---
 
@@ -197,15 +206,24 @@ raise RuntimeError(f"Token expired immediately! TTL={ttl}s is invalid")
 **Why-Code-Agent output**:
 
 ```
-Causal Chain (error → root cause):
+  Symptom: raise RuntimeError(f"Token expired immediately! TTL={ttl}s is invalid") — raised at auth.py:37
+  Direct cause: return is_valid
+  Root cause: Configuration value config:auth.token_ttl — the bug is in configuration, not in code
+  Confidence: 0.8
 
-  auth.py:37    raise RuntimeError(...)        ← error here
-  token.py:22   return is_valid
-  token.py:21   is_valid = current_time < expires_at
-  token.py:8    token_data = { ... expires_at: time.time() + ttl ... }
-  auth.py:33    token = create_token(username, ttl)
-  auth.py:22    ttl = config["auth"]["token_ttl"]    ← reads config
-  config.yaml   auth.token_ttl = -300                ← ROOT CAUSE
+=== Causal Chain (error → root cause) ===
+
+   auth.py:37: raise RuntimeError(f"Token expired immediately! TTL={ttl}s is invalid")
+     token.py:22: return is_valid [RUNTIME_TRACE]
+       token.py:21: is_valid = current_time < expires_at    # Always False when ttl is negative [RUNTIME_TRACE]
+         token.py:20: expires_at = token_data.get("expires_at", 0) [DATA_DEPENDENCY]
+           token.py:8: token_data = { [DATA_DEPENDENCY]
+             auth.py:33: token = create_token(username, ttl) [RUNTIME_TRACE]
+               auth.py:22: ttl = config["auth"]["token_ttl"]       # reads negative TTL from config [DATA_DEPENDENCY]
+              🎯 config:auth.token_ttl: auth.token_ttl = -300 [CONFIG_INFLUENCE]
+
+Root cause: config:auth.token_ttl
+  auth.token_ttl = -300
 ```
 
 The bug is in **config.yaml**, not in the code. `token_ttl: -300` creates tokens that are already expired.
@@ -304,7 +322,7 @@ export ANTHROPIC_API_KEY=sk-...   # Claude
 export OPENAI_API_KEY=sk-...      # GPT-4
 ```
 
-Without API key: mock responses for demo purposes.
+Without API key: a built-in rule-based reasoner derives the analysis straight from the causal graph — the demo runs fully offline.
 
 ---
 
