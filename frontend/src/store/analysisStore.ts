@@ -1,6 +1,6 @@
 import { defineStore } from 'pinia'
 import { ref, computed, watch } from 'vue'
-import type { InsightResponse, AnalyzeResponse, DSVizResponse, ExplainResponse, StepExplanation, FocusedExplanation, StepData, ControlEdge, LoopGroup, PatternNarrativeResponse, SubproblemGraphResponse, DetectedPattern, GitHubAnalyzeResponse, AgentResult, AllMetrics } from '../api/analysis'
+import type { InsightResponse, StepData, DetectedPattern } from '../api/analysis'
 
 interface HistoryEntry {
   id: string
@@ -40,58 +40,26 @@ export const useAnalysisStore = defineStore('analysis', () => {
   // State
   const loading = ref(false)
   const error = ref('')
-  const activeTab = ref<'analysis' | 'semantic' | 'replay' | 'diff' | 'metrics' | 'github' | 'insight' | 'graph' | 'dsviz' | 'canvas' | 'map' | 'stack' | 'timeline'>('analysis')
-  const advancedMode = ref(false)
-
-  // Reset activeTab when switching modes to avoid invalid state
-  watch(advancedMode, (isAdvanced) => {
-    const normalTabs = ['analysis', 'semantic', 'replay', 'github']
-    const advancedTabs = ['insight', 'graph', 'canvas', 'map', 'dsviz', 'replay', 'stack', 'timeline', 'diff', 'metrics', 'github']
-    if (!isAdvanced && !normalTabs.includes(activeTab.value)) {
-      activeTab.value = 'analysis'
-    }
-    if (isAdvanced && !advancedTabs.includes(activeTab.value)) {
-      activeTab.value = 'insight'
-    }
-  })
+  const activeTab = ref<'analysis' | 'semantic' | 'replay'>('analysis')
   const sessionId = ref('')
-  const showAllSteps = ref(false)
   const analysisCode = ref('')
   const analysisFuncName = ref('')
   const analysisLanguage = ref('python')
 
   // Results
   const insightResult = ref<InsightResponse | null>(null)
-  const analyzeResult = ref<AnalyzeResponse | null>(null)
-  const dsVizResult = ref<DSVizResponse | null>(null)
-  const explainResult = ref<ExplainResponse | null>(null)
-  const stepExplanations = ref<StepExplanation[]>([])
-  const controlEdges = ref<ControlEdge[]>([])
-  const loopGroups = ref<LoopGroup[]>([])
-  const focusedExplanation = ref<FocusedExplanation | null>(null)
-  const focusLoading = ref(false)
-  const patternResult = ref<PatternNarrativeResponse | null>(null)
-  const subproblemGraph = ref<SubproblemGraphResponse | null>(null)
-  const githubResult = ref<GitHubAnalyzeResponse | null>(null)
   const failureAttribution = ref<any>(null)
-  const importGraph = ref<any>(null)
   const causalChain = ref<any>(null)
-  const agentResult = ref<AgentResult | null>(null)
-  const agentLoading = ref(false)
-  const metrics = ref<AllMetrics | null>(null)
 
   // Timeline state
   const currentStep = ref(0)
   const isPlaying = ref(false)
   const playSpeed = ref(500)
-  const explainMode = ref(false)
   const highlightedLine = ref(0)
 
   // Clear editor highlight when leaving replay/semantic panels
   watch(activeTab, (tab) => {
-    const replayTabs = ['replay', 'timeline', 'stack', 'dsviz', 'canvas', 'map']
-    const semanticTabs = ['semantic', 'graph', 'canvas', 'map']
-    if (!replayTabs.includes(tab) && !semanticTabs.includes(tab)) {
+    if (tab !== 'replay' && tab !== 'semantic') {
       highlightedLine.value = 0
     }
   })
@@ -123,13 +91,7 @@ export const useAnalysisStore = defineStore('analysis', () => {
     return t[idx]
   })
 
-  // DSViz uses only the backend heap tracer so it stays tied to the executed code.
-  const dsVizTimeline = computed(() => {
-    if (!dsVizResult.value?.success) return []
-    return dsVizResult.value.steps || []
-  })
-
-  // Reads/Writes: causal dependency per step
+  // ========== Execution Semantics Layer ==========
   const PYTHON_KEYWORDS = new Set([
     'if', 'else', 'elif', 'for', 'while', 'return', 'def', 'class', 'import',
     'from', 'as', 'with', 'try', 'except', 'finally', 'raise', 'pass', 'break',
@@ -191,8 +153,6 @@ export const useAnalysisStore = defineStore('analysis', () => {
     }
     return edges
   })
-
-  // ========== Execution Semantics Layer ==========
 
   // Call Stack: reconstruct frames from timeline depth/call_id
   interface CallFrame {
@@ -447,10 +407,6 @@ export const useAnalysisStore = defineStore('analysis', () => {
     semanticNarrations.value[safeStep.value] || ''
   )
 
-  const currentStepExplanation = computed(() =>
-    stepExplanations.value.find(e => e.step === currentStep.value) || null
-  )
-
   // Actions
   function setCode(newCode: string) {
     if (newCode === code.value) return
@@ -470,26 +426,14 @@ export const useAnalysisStore = defineStore('analysis', () => {
 
   function reset() {
     insightResult.value = null
-    analyzeResult.value = null
-    dsVizResult.value = null
-    explainResult.value = null
-    stepExplanations.value = []
-    controlEdges.value = []
-    loopGroups.value = []
-    focusedExplanation.value = null
-    patternResult.value = null
-    subproblemGraph.value = null
     failureAttribution.value = null
-    importGraph.value = null
     causalChain.value = null
     sessionId.value = ''
     analysisCode.value = ''
     analysisFuncName.value = ''
     analysisLanguage.value = language.value
     currentStep.value = 0
-    explainMode.value = false
     isPlaying.value = false
-    showAllSteps.value = false
     error.value = ''
   }
 
@@ -527,18 +471,14 @@ export const useAnalysisStore = defineStore('analysis', () => {
 
   return {
     code, language, funcName,
-    loading, error, activeTab, advancedMode,
-    insightResult, analyzeResult, dsVizResult, explainResult,
-    stepExplanations, controlEdges, loopGroups,
-    focusedExplanation, focusLoading, patternResult, subproblemGraph, explainMode,
-    githubResult, failureAttribution, importGraph, causalChain,
-    agentResult, agentLoading, metrics,
-    sessionId, showAllSteps,
+    loading, error, activeTab,
+    insightResult, failureAttribution, causalChain,
+    sessionId,
     analysisCode, analysisFuncName, analysisLanguage,
     currentStep, isPlaying, playSpeed,
     highlightedLine,
     history,
-    hasResults, timeline, totalSteps, safeStep, currentStepData, currentStepExplanation, dsVizTimeline,
+    hasResults, timeline, totalSteps, safeStep, currentStepData,
     stepDependency, causalEdges,
     callStack, semanticNarrations, currentNarration,
     semanticEventTypes,

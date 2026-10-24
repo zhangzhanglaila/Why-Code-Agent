@@ -3,31 +3,15 @@ import { onMounted, onUnmounted, onErrorCaptured, ref } from 'vue'
 import TopBar from './components/TopBar.vue'
 import CodeEditor from './components/CodeEditor.vue'
 import AnalysisPanel from './components/AnalysisPanel.vue'
-import SemanticPanel from './components/SemanticPanel.vue'
-import ReplayPanel from './components/ReplayPanel.vue'
-import SemanticDiffPanel from './components/SemanticDiffPanel.vue'
-import MetricsPanel from './components/MetricsPanel.vue'
-import GitHubPanel from './components/GitHubPanel.vue'
+import SemanticCanvas from './components/SemanticCanvas.vue'
+import RuntimeReplayPanel from './components/RuntimeReplayPanel.vue'
 import InsightPanel from './components/InsightPanel.vue'
 import ErrorToast from './components/ErrorToast.vue'
-import GraphPanel from './components/GraphPanel.vue'
-import DSVizPanel from './components/DSVizPanel.vue'
-import TimelinePanel from './components/TimelinePanel.vue'
-import StackPanel from './components/StackPanel.vue'
-import RuntimeReplayPanel from './components/RuntimeReplayPanel.vue'
-import SemanticCanvas from './components/SemanticCanvas.vue'
-import SemanticMap from './components/SemanticMap.vue'
 import { useAnalysisStore } from './store/analysisStore'
 import {
   getInsight,
-  analyzeCode,
-  getDSViz,
-  getExplain,
-  getExplainSteps,
-  getPatternNarrative,
-  getSubproblemGraph,
-  getFailureAttribution,
   getCausalChain,
+  getFailureAttribution,
 } from './api/analysis'
 
 const store = useAnalysisStore()
@@ -86,11 +70,10 @@ async function runAnalysis() {
   store.error = ''
   store.reset()
   try {
-    const results = await Promise.allSettled([
+    const [insightRes, causalRes, failureRes] = await Promise.allSettled([
       getInsight(requestCode, requestFuncName, requestLanguage),
-      analyzeCode(requestCode, requestLanguage),
-      getDSViz(requestCode, requestFuncName, requestLanguage),
-      getExplain(requestCode, requestFuncName, requestLanguage),
+      getCausalChain(requestCode, requestFuncName, requestLanguage),
+      getFailureAttribution(requestCode, requestFuncName, requestLanguage),
     ])
 
     if (store.code !== requestCode || store.funcName !== requestFuncName || store.language !== requestLanguage) {
@@ -98,62 +81,24 @@ async function runAnalysis() {
       return
     }
 
-    const errors: string[] = []
-
-    if (results[0].status === 'fulfilled') {
-      store.insightResult = results[0].value
-      store.sessionId = results[0].value.session_id || ''
-      if (results[0].value.success) {
+    if (insightRes.status === 'fulfilled') {
+      store.insightResult = insightRes.value
+      if (insightRes.value.success) {
         store.analysisCode = requestCode
         store.analysisFuncName = requestFuncName
         store.analysisLanguage = requestLanguage
       } else {
-        errors.push(`Insight: ${results[0].value.error || 'failed'}`)
+        store.error = insightRes.value.error || '分析失败'
       }
     } else {
-      errors.push(`Insight: ${results[0].reason?.message || 'failed'}`)
+      store.error = insightRes.reason?.message || '分析失败'
     }
 
-    if (results[1].status === 'fulfilled') {
-      store.analyzeResult = results[1].value
-    } else {
-      errors.push(`Graph: ${results[1].reason?.message || 'failed'}`)
+    if (causalRes.status === 'fulfilled' && causalRes.value?.success) {
+      store.causalChain = causalRes.value.causal_chain
     }
-
-    if (results[2].status === 'fulfilled') {
-      store.dsVizResult = results[2].value
-    } else {
-      errors.push(`DS Viz: ${results[2].reason?.message || 'failed'}`)
-    }
-
-    if (results[3].status === 'fulfilled') {
-      store.explainResult = results[3].value
-    }
-
-    if (store.sessionId) {
-      const [stepsRes, patternRes, subgraphRes, failureRes, causalRes] = await Promise.allSettled([
-        getExplainSteps(requestCode, requestFuncName, requestLanguage, 'mock', '', store.sessionId),
-        getPatternNarrative(requestCode, requestFuncName, requestLanguage, store.sessionId),
-        getSubproblemGraph(requestCode, requestFuncName, requestLanguage),
-        getFailureAttribution(requestCode, requestFuncName, requestLanguage),
-        getCausalChain(requestCode, requestFuncName, requestLanguage),
-      ])
-
-      if (stepsRes.status === 'fulfilled') {
-        store.stepExplanations = stepsRes.value.explanations
-        store.controlEdges = stepsRes.value.control_edges || []
-        store.loopGroups = stepsRes.value.loop_groups || []
-      }
-      if (patternRes.status === 'fulfilled' && patternRes.value) store.patternResult = patternRes.value
-      if (subgraphRes.status === 'fulfilled' && subgraphRes.value) store.subproblemGraph = subgraphRes.value
-      if (failureRes.status === 'fulfilled' && failureRes.value?.success) store.failureAttribution = failureRes.value.attribution
-      if (causalRes.status === 'fulfilled' && causalRes.value?.success) store.causalChain = causalRes.value.causal_chain
-    }
-
-    if (errors.length === 3) {
-      store.error = errors.join('; ')
-    } else if (errors.length > 0) {
-      store.error = 'Partial failure: ' + errors.join('; ')
+    if (failureRes.status === 'fulfilled' && failureRes.value?.success) {
+      store.failureAttribution = failureRes.value.attribution
     }
 
     if (store.hasResults) {
@@ -201,77 +146,22 @@ onUnmounted(() => window.removeEventListener('keydown', onKeydown))
         <div class="loading-text">正在分析代码...</div>
       </div>
 
-      <div class="tab-bar" v-if="store.hasResults || store.githubResult">
-        <template v-if="!store.advancedMode">
-          <button
-            v-for="tab in (['analysis', 'semantic', 'replay'] as const)"
-            :key="tab"
-            :class="['tab-btn', { active: store.activeTab === tab }]"
-            @click="store.activeTab = tab"
-          >
-            {{ tab === 'analysis' ? '理解代码' : tab === 'semantic' ? '语义视图' : '执行回放' }}
-          </button>
-          <button
-            v-if="store.githubResult"
-            :class="['tab-btn', { active: store.activeTab === 'github' }]"
-            @click="store.activeTab = 'github'"
-          >
-            GitHub
-          </button>
-        </template>
-
-        <template v-else>
-          <button
-            v-for="tab in (['insight', 'graph', 'canvas', 'map', 'dsviz', 'replay', 'stack', 'timeline', 'diff', 'metrics'] as const)"
-            :key="tab"
-            :class="['tab-btn', { active: store.activeTab === tab }]"
-            @click="store.activeTab = tab"
-          >
-            {{ tab === 'insight' ? '洞察' : tab === 'graph' ? '依赖图' : tab === 'canvas' ? '语义画布' : tab === 'map' ? '语义地图' : tab === 'dsviz' ? '数据结构' : tab === 'replay' ? '执行回放' : tab === 'stack' ? '调用栈' : tab === 'timeline' ? '时间线' : tab === 'diff' ? '语义对比' : '系统指标' }}
-          </button>
-          <button
-            v-if="store.githubResult"
-            :class="['tab-btn', { active: store.activeTab === 'github' }]"
-            @click="store.activeTab = 'github'"
-          >
-            GitHub
-          </button>
-        </template>
-
-        <div class="tab-spacer"></div>
+      <div class="tab-bar" v-if="store.hasResults">
         <button
-          class="mode-toggle"
-          :class="{ active: store.advancedMode }"
-          @click="store.advancedMode = !store.advancedMode"
-          title="切换调试视图"
+          v-for="tab in (['analysis', 'semantic', 'replay'] as const)"
+          :key="tab"
+          :class="['tab-btn', { active: store.activeTab === tab }]"
+          @click="store.activeTab = tab"
         >
-          {{ store.advancedMode ? '学习视图' : '调试视图' }}
+          {{ tab === 'analysis' ? '理解代码' : tab === 'semantic' ? '语义视图' : '执行回放' }}
         </button>
       </div>
 
       <div class="panels">
-        <InsightPanel v-if="!store.hasResults && !store.loading && !store.githubResult" />
-
-        <template v-if="!store.advancedMode">
-          <AnalysisPanel v-if="store.activeTab === 'analysis' && store.hasResults" />
-          <SemanticPanel v-if="store.activeTab === 'semantic' && store.hasResults" />
-          <ReplayPanel v-if="store.activeTab === 'replay' && store.hasResults" />
-          <GitHubPanel v-if="store.activeTab === 'github' && store.githubResult" />
-        </template>
-
-        <template v-else>
-          <InsightPanel v-if="store.activeTab === 'insight' && store.hasResults" />
-          <GraphPanel v-if="store.activeTab === 'graph' && store.analyzeResult" />
-          <SemanticCanvas v-if="store.activeTab === 'canvas' && store.hasResults" />
-          <SemanticMap v-if="store.activeTab === 'map' && store.hasResults" />
-          <DSVizPanel v-if="store.activeTab === 'dsviz' && store.dsVizResult" />
-          <RuntimeReplayPanel v-if="store.activeTab === 'replay' && store.hasResults" />
-          <StackPanel v-if="store.activeTab === 'stack' && store.hasResults" />
-          <TimelinePanel v-if="store.activeTab === 'timeline' && store.hasResults" />
-          <SemanticDiffPanel v-if="store.activeTab === 'diff'" />
-          <MetricsPanel v-if="store.activeTab === 'metrics'" />
-          <GitHubPanel v-if="store.activeTab === 'github' && store.githubResult" />
-        </template>
+        <InsightPanel v-if="!store.hasResults && !store.loading" />
+        <AnalysisPanel v-if="store.activeTab === 'analysis' && store.hasResults" />
+        <SemanticCanvas v-if="store.activeTab === 'semantic' && store.hasResults" />
+        <RuntimeReplayPanel v-if="store.activeTab === 'replay' && store.hasResults" />
       </div>
     </div>
   </div>
@@ -366,33 +256,6 @@ onUnmounted(() => window.removeEventListener('keydown', onKeydown))
   color: var(--primary);
   background: var(--primary-soft);
   border-bottom-color: var(--primary);
-}
-
-.tab-spacer { flex: 1; }
-
-.mode-toggle {
-  padding: 7px 14px;
-  background: var(--bg-card);
-  border: 1px solid var(--border);
-  border-radius: 6px;
-  color: var(--text-dim);
-  font-size: 13px;
-  font-weight: 700;
-  cursor: pointer;
-  margin: auto 0;
-  transition: all 0.2s;
-  white-space: nowrap;
-}
-
-.mode-toggle:hover {
-  border-color: var(--primary);
-  color: var(--primary);
-}
-
-.mode-toggle.active {
-  background: var(--primary-soft);
-  border-color: var(--primary);
-  color: var(--primary);
 }
 
 .panels {

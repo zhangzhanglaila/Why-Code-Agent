@@ -1,49 +1,11 @@
 <script setup lang="ts">
-import { ref } from 'vue'
 import { useAnalysisStore } from '../store/analysisStore'
-import { analyzeGitHubRepo, getImportGraph } from '../api/analysis'
 
 const store = useAnalysisStore()
 const emit = defineEmits<{
   analyze: []
   demo: [name: string]
 }>()
-
-const githubUrl = ref('')
-const githubLoading = ref(false)
-const githubError = ref('')
-
-async function analyzeGithub() {
-  if (!githubUrl.value.trim()) return
-
-  githubLoading.value = true
-  githubError.value = ''
-
-  try {
-    const result = await analyzeGitHubRepo({
-      repo_url: githubUrl.value.trim(),
-      max_files: 5,
-    })
-
-    if (result.success && result.files) {
-      const firstFile = result.files.find(f => !f.error)
-      if (firstFile) {
-        store.githubResult = result
-        store.activeTab = 'github'
-      }
-
-      getImportGraph({ repo_url: githubUrl.value.trim(), max_files: 20 })
-        .then(graph => { store.importGraph = graph })
-        .catch(() => {})
-    } else {
-      githubError.value = result.error || '仓库分析失败'
-    }
-  } catch (e: any) {
-    githubError.value = e.message
-  } finally {
-    githubLoading.value = false
-  }
-}
 </script>
 
 <template>
@@ -55,24 +17,6 @@ async function analyzeGithub() {
     </div>
 
     <div class="actions">
-      <div class="github-group">
-        <input
-          v-model="githubUrl"
-          type="text"
-          placeholder="GitHub 仓库 URL"
-          class="github-input"
-          @keyup.enter="analyzeGithub"
-        />
-        <button
-          class="btn btn-secondary btn-sm"
-          :disabled="githubLoading || !githubUrl.trim()"
-          @click="analyzeGithub"
-        >
-          {{ githubLoading ? '分析中...' : '分析仓库' }}
-        </button>
-        <span v-if="githubError" class="github-error">{{ githubError }}</span>
-      </div>
-
       <div class="demo-group">
         <span class="demo-label">示例</span>
         <button class="btn btn-secondary btn-sm" @click="emit('demo', 'fibonacci')">Fibonacci</button>
@@ -141,8 +85,7 @@ async function analyzeGithub() {
   flex-wrap: wrap;
 }
 
-.demo-group,
-.github-group {
+.demo-group {
   display: flex;
   align-items: center;
   gap: 6px;
@@ -158,31 +101,6 @@ async function analyzeGithub() {
   font-size: 14px;
 }
 
-.github-input {
-  padding: 6px 10px;
-  font-size: 14px;
-  border: 1px solid var(--border);
-  border-radius: 6px;
-  background: var(--bg-elevated);
-  color: var(--text);
-  width: min(260px, 28vw);
-  min-width: 190px;
-}
-
-.github-input:focus {
-  outline: none;
-  border-color: var(--accent);
-}
-
-.github-error {
-  font-size: 14px;
-  color: var(--error);
-  max-width: 220px;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
 @media (max-width: 1100px) {
   .topbar {
     align-items: flex-start;
@@ -190,10 +108,6 @@ async function analyzeGithub() {
 
   .actions {
     justify-content: flex-start;
-  }
-
-  .github-input {
-    width: 260px;
   }
 }
 </style>
