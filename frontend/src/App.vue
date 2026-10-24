@@ -33,6 +33,11 @@ const DEMOS: Record<string, string> = {
         a, b = b, a + b
     return memo`,
 
+  factorial: `def factorial(n=5):
+    if n <= 1:
+        return 1
+    return n * factorial(n - 1)`,
+
   linked_list: `class Node:
     def __init__(self, val):
         self.val = val
@@ -95,6 +100,7 @@ async function runAnalysis() {
 
     if (causalRes.status === 'fulfilled' && causalRes.value?.success) {
       store.causalChain = causalRes.value.causal_chain
+      store.callGraph = causalRes.value.call_graph
     }
     if (failureRes.status === 'fulfilled' && failureRes.value?.success) {
       store.failureAttribution = failureRes.value.attribution

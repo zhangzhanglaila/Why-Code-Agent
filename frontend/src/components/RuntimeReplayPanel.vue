@@ -302,6 +302,85 @@ watch(() => causalChainLinks.value.map((l: any) => `${l.var}@${l.step}:${l.role}
   requestAnimationFrame(() => { chainRevealed.value = true })
 }, { immediate: true })
 
+// ─── 调用瀑布 (call waterfall) ────────────────────────────────────
+// 教科书讲递归的画法：每次调用占一行，一层层缩进下去；播放到哪，
+// 哪一行点亮；调用返回时，回传值出现在条末端。Calls alive across the
+// replay form the "层层调用、层层返回" picture.
+interface CallSpan {
+  callId: number
+  depth: number
+  label: string
+  startStep: number
+  endStep: number
+  returnStep: number | null
+  returnValue: string | null
+}
+
+const callSpans = computed<CallSpan[]>(() => {
+  const events = store.callGraph || []
+  if (!events.length || !totalSteps.value) return []
+  // A call's step span = first to last recorded step of its frame
+  const spans = new Map<number, { start: number; end: number }>()
+  for (const s of steps.value) {
+    const cid = Number(s.call_id || 0)
+    if (!cid) continue
+    const sp = spans.get(cid)
+    if (sp) {
+      sp.start = Math.min(sp.start, s.index)
+      sp.end = Math.max(sp.end, s.index)
+    } else {
+      spans.set(cid, { start: s.index, end: s.index })
+    }
+  }
+  return events
+    .map((e: any): CallSpan => {
+      const sp = spans.get(Number(e.call_id))
+      const argValues = Object.values(e.args || {}).map(v => String(v))
+      return {
+        callId: Number(e.call_id),
+        depth: Number(e.depth || 0),
+        label: `${e.function}(${argValues.join(', ')})`,
+        startStep: sp?.start ?? 0,
+        endStep: sp?.end ?? e.return_step ?? totalSteps.value - 1,
+        returnStep: e.return_step ?? null,
+        returnValue: e.return_value ?? null,
+      }
+    })
+    .sort((a, b) => a.startStep - b.startStep || a.depth - b.depth)
+})
+
+// A single top-level call adds no insight — the waterfall only appears
+// when something actually nests (recursion, helper calls).
+const showWaterfall = computed(() => callSpans.value.length > 1)
+
+const callPlayheadStyle = computed(() => ({
+  left: `calc(132px + (100% - 132px) * ${(replayStep.value / Math.max(1, totalSteps.value - 1)).toFixed(4)})`,
+}))
+
+function isCallStarted(c: CallSpan): boolean {
+  return replayStep.value >= c.startStep
+}
+function isCallActive(c: CallSpan): boolean {
+  return replayStep.value >= c.startStep && replayStep.value <= c.endStep
+}
+function isCallReturned(c: CallSpan): boolean {
+  return c.returnStep != null && replayStep.value >= c.returnStep
+}
+function callBarStyle(c: CallSpan) {
+  const total = Math.max(1, totalSteps.value)
+  const hue = 205 + c.depth * 26
+  return {
+    left: `${(c.startStep / total) * 100}%`,
+    width: `${Math.max(1.5, ((c.endStep - c.startStep + 1) / total) * 100)}%`,
+    background: `hsl(${hue}, 80%, ${93 - Math.min(12, c.depth * 2.5)}%)`,
+    borderColor: `hsl(${hue}, 55%, 58%)`,
+  }
+}
+function shortCallValue(v: unknown, max = 14): string {
+  const t = String(v ?? '')
+  return t.length > max ? t.slice(0, max) + '…' : t
+}
+
 function isCausalStep(stepIdx: number): boolean {
   return causalChainLinks.value.some((l: any) => l.step === stepIdx)
 }
@@ -369,6 +448,35 @@ function getCausalRole(stepIdx: number): string {
           >
             {{ opt.label }}
           </button>
+        </div>
+      </div>
+
+      <!-- 调用瀑布：一层层调下去，结果一层层传回来 -->
+      <div v-if="showWaterfall" class="call-waterfall">
+        <div class="waterfall-header">
+          <span class="waterfall-icon">🪜</span>
+          <span class="waterfall-title">调用瀑布</span>
+          <span class="waterfall-sub">一层层调下去，结果一层层传回来</span>
+        </div>
+        <div class="waterfall-rows">
+          <div class="waterfall-playhead" :style="callPlayheadStyle" />
+          <div
+            v-for="c in callSpans"
+            :key="c.callId"
+            class="waterfall-row"
+            :class="{ pending: !isCallStarted(c), active: isCallActive(c) }"
+          >
+            <span class="waterfall-label">{{ c.label }}</span>
+            <div class="waterfall-track">
+              <div class="waterfall-bar" :style="callBarStyle(c)">
+                <span
+                  v-if="isCallReturned(c)"
+                  class="waterfall-return"
+                  :class="{ just: c.returnStep === replayStep }"
+                >→ {{ shortCallValue(c.returnValue) }}</span>
+              </div>
+            </div>
+          </div>
         </div>
       </div>
 
@@ -628,6 +736,119 @@ function getCausalRole(stepIdx: number): string {
 }
 
 /* ─── Header ──────────────────────────────────────────── */
+/* ─── Call waterfall (recursion picture) ─────────────── */
+.call-waterfall {
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--bg-card);
+  padding: 10px 12px;
+}
+
+.waterfall-header {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  margin-bottom: 8px;
+}
+
+.waterfall-title {
+  font-weight: 800;
+  color: var(--text);
+}
+
+.waterfall-sub {
+  color: var(--text-muted);
+  font-size: 13px;
+}
+
+.waterfall-rows {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.waterfall-playhead {
+  position: absolute;
+  top: -3px;
+  bottom: -3px;
+  width: 2px;
+  background: var(--primary);
+  opacity: 0.55;
+  pointer-events: none;
+  z-index: 2;
+}
+
+.waterfall-row {
+  display: grid;
+  grid-template-columns: 120px 1fr;
+  gap: 10px;
+  align-items: center;
+  transition: opacity 0.25s;
+}
+
+.waterfall-row.pending {
+  opacity: 0.22;
+}
+
+.waterfall-label {
+  font-family: monospace;
+  font-size: 13px;
+  color: var(--text-dim);
+  text-align: right;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.waterfall-row.active .waterfall-label {
+  color: var(--text);
+  font-weight: 800;
+}
+
+.waterfall-track {
+  position: relative;
+  height: 24px;
+  background: rgba(148, 163, 184, 0.12);
+  border-radius: 4px;
+}
+
+.waterfall-bar {
+  position: absolute;
+  top: 2px;
+  bottom: 2px;
+  border-radius: 4px;
+  border: 1px solid;
+  display: flex;
+  align-items: center;
+  padding: 0 6px;
+  overflow: hidden;
+  transition: left 0.2s, width 0.2s;
+}
+
+.waterfall-row:not(.active) .waterfall-bar {
+  opacity: 0.8;
+}
+
+.waterfall-return {
+  font-size: 12px;
+  font-weight: 800;
+  font-family: monospace;
+  color: #0f172a;
+  white-space: nowrap;
+  border-radius: 3px;
+  padding: 0 3px;
+}
+
+.waterfall-return.just {
+  animation: waterfallReturn 0.7s ease-out;
+}
+
+@keyframes waterfallReturn {
+  0% { background: #059669; color: #ffffff; }
+  100% { background: transparent; }
+}
+
 /* ─── Playback bar ────────────────────────────────────── */
 .playback-bar {
   display: flex;

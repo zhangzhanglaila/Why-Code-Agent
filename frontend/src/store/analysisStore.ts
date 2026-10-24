@@ -27,6 +27,7 @@ export const useAnalysisStore = defineStore('analysis', () => {
   const insightResult = ref<InsightResponse | null>(null)
   const failureAttribution = ref<any>(null)
   const causalChain = ref<any>(null)
+  const callGraph = ref<any>(null)
 
   // Timeline state
   const currentStep = ref(0)
@@ -402,6 +403,7 @@ export const useAnalysisStore = defineStore('analysis', () => {
     insightResult.value = null
     failureAttribution.value = null
     causalChain.value = null
+    callGraph.value = null
     sessionId.value = ''
     analysisCode.value = ''
     analysisFuncName.value = ''
@@ -421,7 +423,7 @@ export const useAnalysisStore = defineStore('analysis', () => {
   return {
     code, language, funcName,
     loading, error, activeTab,
-    insightResult, failureAttribution, causalChain,
+    insightResult, failureAttribution, causalChain, callGraph,
     sessionId,
     analysisCode, analysisFuncName, analysisLanguage,
     currentStep, isPlaying, playSpeed,

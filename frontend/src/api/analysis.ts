@@ -203,6 +203,7 @@ export interface FailureAttributionResult {
 export interface CausalChainResult {
   success: boolean; error?: string; func_name?: string
   causal_chain?: { success: boolean; failure_point?: { type: string; step: number; code: string; line: number }; target_var?: string; causal_chain?: { step: number; var: string; value: string; code: string; line: number; depth: number; role: string }[]; causal_sentences?: string[]; causal_distance?: number; divergence_point?: any; graph_stats?: { total_edges: number; unique_vars: number; max_fan_in: number; versioned?: boolean } }
+  call_graph?: { call_id: number; parent_call_id: number | null; function: string; args: Record<string, string>; return_value: string | null; return_step: number | null; depth: number; start_line: number; end_line: number }[]
   pdg_stats?: { nodes: number; edges: number; edge_kinds: Record<string, number>; variables: number; max_depth: number; functions: number }
 }
 

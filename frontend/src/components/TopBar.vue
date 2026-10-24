@@ -20,6 +20,7 @@ const emit = defineEmits<{
       <div class="demo-group">
         <span class="demo-label">示例</span>
         <button class="btn btn-secondary btn-sm" @click="emit('demo', 'fibonacci')">Fibonacci</button>
+        <button class="btn btn-secondary btn-sm" @click="emit('demo', 'factorial')">递归阶乘</button>
         <button class="btn btn-secondary btn-sm" @click="emit('demo', 'linked_list')">Linked List</button>
         <button class="btn btn-secondary btn-sm" @click="emit('demo', 'filter_sort')">Filter+Sort</button>
       </div>

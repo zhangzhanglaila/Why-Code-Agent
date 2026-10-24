@@ -33,30 +33,41 @@ class FailureAttribution:
         findings = []
         severity = 'healthy'
 
-        # 1. Detect infinite loops (same variable state repeating)
-        state_hashes: Dict[str, list] = {}
+        # 1. Detect infinite loops. A dead loop means the SAME frame spins in
+        # place: consecutive steps with an unchanged variable state and no
+        # nested call in between. Grouping by call frame first, then requiring
+        # the repeated states to be consecutive, keeps correct recursion
+        # frames (whose locals legitimately repeat between child calls) from
+        # being flagged.
+        run_key = None          # (call_id, state hash) of the current run
+        run_indices: list = []
+        stalled_runs: Dict[tuple, list] = {}
         for step in steps:
             vars_snapshot = tuple(sorted(
                 (k, str(v.get('value', '')))
                 for k, v in (step.get('vars') or {}).items()
             ))
-            h = hash(vars_snapshot)
-            key = str(h)
-            if key not in state_hashes:
-                state_hashes[key] = []
-            state_hashes[key].append(step.get('index', 0))
+            key = (step.get('call_id', 0), hash(vars_snapshot))
+            if key == run_key:
+                run_indices.append(step.get('index', 0))
+            else:
+                if len(run_indices) >= 3:
+                    stalled_runs.setdefault(run_key, run_indices)
+                run_key = key
+                run_indices = [step.get('index', 0)]
+        if len(run_indices) >= 3:
+            stalled_runs.setdefault(run_key, run_indices)
 
-        for key, indices in state_hashes.items():
-            if len(indices) >= 3:
-                severity = _worse(severity, 'error')
-                findings.append({
-                    'type': 'infinite_loop',
-                    'severity': 'error',
-                    'title': '像是死循环',
-                    'description': f'第 {indices[:5]} 步的运行状态一模一样地重复出现了 —— 照这样下去循环停不下来。',
-                    'steps': indices[:10],
-                    'suggestion': '检查循环的结束条件，确认循环计数真的在往前走。',
-                })
+        for key, indices in stalled_runs.items():
+            severity = _worse(severity, 'error')
+            findings.append({
+                'type': 'infinite_loop',
+                'severity': 'error',
+                'title': '像是死循环',
+                'description': f'第 {indices[:5]} 步连续原地踏步，状态一模一样 —— 照这样下去循环停不下来。',
+                'steps': indices[:10],
+                'suggestion': '检查循环的结束条件，确认循环计数真的在往前走。',
+            })
 
         # 2. Detect recursion without base case
         max_depth = 0

@@ -62,6 +62,7 @@ async def causal_chain(req: ReplayInsightRequest, container: AppContainer = Depe
                 "function": evt.function_name,
                 "args": {k: v["value"] for k, v in evt.args.items()},
                 "return_value": evt.return_value["value"] if evt.return_value else None,
+                "return_step": evt.return_step,
                 "depth": evt.depth,
                 "start_line": evt.start_line,
                 "end_line": evt.end_line,
