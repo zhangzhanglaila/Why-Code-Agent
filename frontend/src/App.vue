@@ -131,7 +131,9 @@ onUnmounted(() => window.removeEventListener('keydown', onKeydown))
   <ErrorToast />
 
   <div class="main-layout">
-    <div class="left-panel">
+    <!-- The editor is hidden while replaying: the replay's own code column
+         becomes the single place code is shown. -->
+    <div class="left-panel" v-show="store.activeTab !== 'replay'">
       <CodeEditor />
     </div>
 
