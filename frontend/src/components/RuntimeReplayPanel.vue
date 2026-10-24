@@ -419,7 +419,7 @@ function getCausalRole(stepIdx: number): string {
               <div class="var-header">
                 <span class="var-name">{{ v.name }}</span>
                 <span :class="['var-badge', v.type]">
-                  {{ v.type === 'new' ? 'NEW' : v.type === 'changed' ? 'CHG' : v.type === 'removed' ? 'DEL' : '' }}
+                  {{ v.type === 'new' ? '新出现' : v.type === 'changed' ? '变化了' : v.type === 'removed' ? '消失了' : '' }}
                 </span>
                 <span class="var-type">{{ v.currType || v.prevType }}</span>
               </div>
@@ -505,7 +505,7 @@ function getCausalRole(stepIdx: number): string {
 
           <!-- Mini timeline: current position indicator -->
           <div class="mini-timeline">
-            <div class="mini-label">Position</div>
+            <div class="mini-label">现在的位置</div>
             <div class="mini-bar">
               <div
                 class="mini-progress"
