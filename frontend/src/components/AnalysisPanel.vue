@@ -41,14 +41,8 @@ const coverage = computed(() => {
     .map((text, i) => ({ line: i + 1, text: text.trim() }))
     .filter(item => item.text && !item.text.startsWith('#'))
     .filter(item => !/^(async\s+def|def|class|@)\b/.test(item.text))
-  const total = Math.max(codeLines.length, executedLines.size, 1)
   const covered = codeLines.filter(item => executedLines.has(item.line)).length
-  return {
-    covered,
-    total,
-    percent: Math.round((covered / total) * 100),
-    executedLines: [...executedLines].sort((a, b) => a - b),
-  }
+  return { covered, total: codeLines.length }
 })
 
 const lineExplanations = computed(() => {
@@ -71,8 +65,8 @@ const lineExplanations = computed(() => {
       trimmed: text,
       executed: steps.length > 0,
       count: steps.length,
-      title: steps[0]?.title || (text ? '未在本次执行中经过' : '空行'),
-      explanation: steps[0]?.evidence || (text ? '这行代码没有被当前输入走到，可能是未进入的分支、定义语句或辅助代码。' : '空行不会产生执行步骤。'),
+      title: steps[0]?.title || (text ? '这次没跑到' : '空行'),
+      explanation: steps[0]?.evidence || (text ? '这次的输入没有走到这行，可能是不满足条件，或者只是个定义。' : '空行不会被执行。'),
       reads,
       writes,
       firstStep: steps[0]?.index,
@@ -105,47 +99,41 @@ function jumpToReplay() {
         <span class="eyebrow">一眼看懂</span>
         <h2>{{ model.algorithmLabel.value }}</h2>
         <p>{{ plainConclusion }}</p>
-        <button class="primary-link" @click="jumpToReplay">看逐步回放</button>
-      </div>
-
-      <div class="coverage-card">
-        <span>本次解析覆盖率</span>
-        <strong>{{ coverage.percent }}%</strong>
-        <div class="coverage-bar">
-          <i :style="{ width: `${coverage.percent}%` }"></i>
+        <div class="hero-meta">
+          <button class="primary-link" @click="jumpToReplay">看逐步回放</button>
+          <span class="hero-fact">一共跑了 {{ model.steps.value.length }} 小步，其中 {{ coverage.covered }} / {{ coverage.total }} 行代码被执行到</span>
         </div>
-        <p>{{ coverage.covered }} / {{ coverage.total }} 行代码在这次运行中被执行并解释。</p>
       </div>
     </section>
 
     <section class="flow-board">
       <article class="flow-card input">
-        <span>输入</span>
-        <strong>{{ inputVars.map(v => v.name).join(', ') || '函数默认参数 / 初始状态' }}</strong>
-        <p>这些值进入函数或在最开始建立运行上下文。</p>
+        <span>一开始有什么</span>
+        <strong>{{ inputVars.map(v => v.name).join('、') || '函数自带的初始值' }}</strong>
+        <p>这些是代码开工前就准备好的数。</p>
       </article>
       <article class="flow-card process">
-        <span>处理过程</span>
+        <span>分几步做</span>
         <strong>{{ processText }}</strong>
-        <p>代码实际执行时经过的主要阶段。</p>
+        <p>按真实运行的先后顺序归纳出来。</p>
       </article>
       <article class="flow-card output">
-        <span>输出</span>
-        <strong>{{ outputVars.map(v => v.name).join(', ') || 'return 表达式' }}</strong>
+        <span>最后得到什么</span>
+        <strong>{{ outputVars.map(v => v.name).join('、') || 'return 的结果' }}</strong>
         <code>{{ resultPreview }}</code>
       </article>
     </section>
 
     <section class="limits">
-      <strong>不是所有代码都能完整解析。</strong>
-      <span>当前解释基于“这一次真实执行轨迹”。未执行分支、外部 IO、网络/文件/数据库依赖、随机数、线程、反射/动态执行、无限循环或运行超时，都只能部分解释。</span>
+      <strong>有些情况看不全。</strong>
+      <span>需要联网、读写文件、要人输入，或者跑非常久的代码，只能解释真实运行到的那部分。</span>
     </section>
 
     <div class="main-grid">
       <section class="section">
         <div class="section-head">
-          <h3>变量现在是什么角色</h3>
-          <p>先看变量职责，再看值怎么变。</p>
+          <h3>每个东西是干嘛的</h3>
+          <p>代码里的每个名字都有自己的任务。</p>
         </div>
         <div class="var-list">
           <article
@@ -170,8 +158,8 @@ function jumpToReplay() {
 
       <section class="section">
         <div class="section-head">
-          <h3>执行阶段</h3>
-          <p>这不是静态猜测，是按实际运行步骤归类。</p>
+          <h3>整个过程分几个阶段</h3>
+          <p>不是猜的，是按真实运行的步骤归类。</p>
         </div>
         <div class="phase-list">
           <article
@@ -210,7 +198,7 @@ function jumpToReplay() {
           <strong>{{ item.title }}</strong>
           <p>{{ item.explanation }}</p>
           <em v-if="item.reads.length || item.writes.length">
-            读 {{ item.reads.join(', ') || '无' }}；写 {{ item.writes.join(', ') || '无' }}
+            用到：{{ item.reads.join('、') || '无' }}；改变了：{{ item.writes.join('、') || '无' }}
           </em>
         </button>
       </div>
@@ -231,12 +219,11 @@ function jumpToReplay() {
 
 .hero {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) 260px;
+  grid-template-columns: minmax(0, 1fr);
   gap: 14px;
 }
 
 .hero-main,
-.coverage-card,
 .flow-card,
 .limits,
 .section {
@@ -284,41 +271,25 @@ h2 {
   cursor: pointer;
 }
 
-.coverage-card {
+.hero-meta {
   display: flex;
-  flex-direction: column;
-  gap: 8px;
-  padding: 14px;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+  margin-top: 12px;
 }
 
-.coverage-card span,
+.hero-fact {
+  color: #64748b;
+  font-size: 13px;
+}
+
 .flow-card span {
   color: #64748b;
   font-size: 12px;
   font-weight: 800;
 }
 
-.coverage-card strong {
-  color: #0f172a;
-  font-size: 34px;
-  line-height: 1;
-}
-
-.coverage-bar {
-  height: 8px;
-  overflow: hidden;
-  border-radius: 999px;
-  background: #e2e8f0;
-}
-
-.coverage-bar i {
-  display: block;
-  height: 100%;
-  border-radius: inherit;
-  background: #059669;
-}
-
-.coverage-card p,
 .flow-card p,
 .limits span,
 .section-head p,

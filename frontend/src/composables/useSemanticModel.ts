@@ -66,12 +66,12 @@ interface VarStats {
 }
 
 const PHASE_META: Record<PhaseKind, { title: string; summary: string; color: string }> = {
-  input: { title: '输入与调用', summary: '函数参数和初始运行上下文进入执行轨迹', color: '#2563eb' },
-  setup: { title: '状态准备', summary: '初始化临时变量、容器或默认状态', color: '#7c3aed' },
-  loop: { title: '迭代推进', summary: '循环、遍历或游标推进形成主要执行节奏', color: '#0891b2' },
-  branch: { title: '分支判断', summary: '条件保护、边界判断或提前跳出', color: '#d97706' },
-  mutation: { title: '状态更新', summary: '变量、容器或对象引用发生关键变化', color: '#059669' },
-  output: { title: '结果输出', summary: '返回值或最终状态被交付', color: '#dc2626' },
+  input: { title: '一开始就有', summary: '代码开工前就准备好的数和材料', color: '#2563eb' },
+  setup: { title: '做准备', summary: '先把要用的盒子、计数器摆好', color: '#7c3aed' },
+  loop: { title: '一圈一圈循环', summary: '同样的事情重复做，每圈推进一点', color: '#0891b2' },
+  branch: { title: '看情况选择', summary: '满足条件才做，不满足就跳过', color: '#d97706' },
+  mutation: { title: '不断更新', summary: '往盒子里放数、改数，内容一直变', color: '#059669' },
+  output: { title: '交出结果', summary: '把最终的答案交出来', color: '#dc2626' },
 }
 
 const BUILTINS = new Set([
@@ -120,19 +120,15 @@ function classifyStep(step: StepData, position: number): PhaseKind {
 }
 
 function stepTitle(kind: PhaseKind, code: string): string {
-  if (kind === 'input') return '进入函数'
-  if (kind === 'setup') return '准备状态'
-  if (kind === 'loop') {
-    if (/^for\b/.test(code)) return '遍历循环'
-    if (/^while\b/.test(code)) return '条件循环'
-    return '推进迭代'
-  }
-  if (kind === 'branch') return '执行判断'
-  if (kind === 'output') return '返回结果'
-  if (/\[[^\]]+\]\s*=/.test(code)) return '写入容器'
-  if (/\+=|-=|\*=|\/=|%=/.test(code)) return '累积更新'
-  if (/,.*=.*,\s*/.test(code)) return '并行状态迁移'
-  return '更新状态'
+  if (kind === 'input') return '函数开工'
+  if (kind === 'setup') return '做准备'
+  if (kind === 'loop') return '循环推进'
+  if (kind === 'branch') return '做判断'
+  if (kind === 'output') return '交出结果'
+  if (/\[[^\]]+\]\s*=/.test(code)) return '往结果里放'
+  if (/\+=|-=|\*=|\/=|%=/.test(code)) return '累加'
+  if (/,.*=.*,\s*/.test(code)) return '同时更新'
+  return '更新值'
 }
 
 function inferReads(step: StepData, writes: string[]): string[] {
@@ -142,20 +138,20 @@ function inferReads(step: StepData, writes: string[]): string[] {
 }
 
 function evidenceFor(kind: PhaseKind, step: StepData, reads: string[], writes: string[]): string {
-  if (kind === 'input') return `第 ${step.index} 步建立调用上下文`
-  if (kind === 'output') return `第 ${step.index} 步返回 ${cleanCode(step.code).replace(/^return\s*/, '') || '结果'}`
-  if (kind === 'branch') return `第 ${step.index} 步读取 ${reads.join(', ') || '当前状态'} 做判断`
-  if (kind === 'loop') return `第 ${step.index} 步位于循环/推进路径`
-  if (kind === 'setup') return `第 ${step.index} 步创建 ${writes.join(', ') || '初始状态'}`
-  return `第 ${step.index} 步写入 ${writes.join(', ') || '运行状态'}`
+  if (kind === 'input') return `第 ${step.index} 步：开工`
+  if (kind === 'output') return `第 ${step.index} 步：交出 ${cleanCode(step.code).replace(/^return\s*/, '') || '结果'}`
+  if (kind === 'branch') return `第 ${step.index} 步：看 ${reads.join('、') || '当前情况'} 决定走哪边`
+  if (kind === 'loop') return `第 ${step.index} 步：循环推进`
+  if (kind === 'setup') return `第 ${step.index} 步：新建 ${writes.join('、') || '初始状态'}`
+  return `第 ${step.index} 步：更新 ${writes.join('、') || '运行状态'}`
 }
 
 function roleColor(role: string): string {
-  if (role.includes('累加')) return '#059669'
-  if (role.includes('迭代')) return '#0891b2'
-  if (role.includes('结果')) return '#dc2626'
-  if (role.includes('映射') || role.includes('表')) return '#7c3aed'
-  if (role.includes('游标') || role.includes('指针')) return '#2563eb'
+  if (role.includes('越滚')) return '#059669'
+  if (role.includes('循环计数')) return '#0891b2'
+  if (role.includes('装最终')) return '#dc2626'
+  if (role.includes('对照表')) return '#7c3aed'
+  if (role.includes('指针')) return '#2563eb'
   if (role.includes('集合')) return '#9333ea'
   return '#475569'
 }
@@ -172,43 +168,43 @@ function inferVariableRole(name: string, stats: VarStats, steps: StepData[]): { 
   const pointerMove = codes.some(c => new RegExp(`\\b${name}\\s*=\\s*\\b${name}\\.`).test(c))
 
   if (returned) {
-    evidence.push('出现在 return 语句中')
-    return { role: '结果载体', confidence: 0.95, evidence }
+    evidence.push('最后被 return 交了出去')
+    return { role: '装最终结果的', confidence: 0.95, evidence }
   }
   if (/memo|cache|dp|table|map|dict/.test(lower) || indexedWrite || /^\{/.test(last)) {
-    evidence.push(indexedWrite ? '存在下标写入' : '值形态像映射表')
-    return { role: '映射/记忆表', confidence: 0.9, evidence }
+    evidence.push(indexedWrite ? '按下标往里放东西' : '长得像一个键对应一个值的表')
+    return { role: '键值对照表', confidence: 0.9, evidence }
   }
   if (/visited|seen|set/.test(lower) || /^set\(|^\{.*\}$/.test(last)) {
-    evidence.push('变量名或值形态像集合')
-    return { role: '集合状态', confidence: 0.84, evidence }
+    evidence.push('用来收集一批不重复的东西')
+    return { role: '去重集合', confidence: 0.84, evidence }
   }
   if (/node|cur|curr|current|head|tail|root|left|right|next/.test(lower) || pointerMove) {
-    evidence.push(pointerMove ? '自引用字段推进' : '变量名像遍历游标')
-    return { role: '游标/指针', confidence: 0.86, evidence }
+    evidence.push(pointerMove ? '顺着链条自己往前挪' : '名字像遍历用的指针')
+    return { role: '往后挪的指针', confidence: 0.86, evidence }
   }
   if (iterated) {
-    evidence.push('作为 for 循环变量出现')
-    return { role: '迭代变量', confidence: 0.92, evidence }
+    evidence.push('是 for 循环里的计数')
+    return { role: '循环计数', confidence: 0.92, evidence }
   }
   if (stats.changes >= 2 && writesInLoop && /^-?\d+(\.\d+)?$/.test(last)) {
-    evidence.push('在循环中多次变化且保持数值形态')
-    return { role: '累加/计数状态', confidence: 0.9, evidence }
+    evidence.push('在循环里一次次变大或变小')
+    return { role: '越滚越大的数', confidence: 0.9, evidence }
   }
   if (stats.changes >= 2 && writesInLoop) {
-    evidence.push('在迭代过程中多次更新')
-    return { role: '滚动状态', confidence: 0.78, evidence }
+    evidence.push('在循环里反复更新')
+    return { role: '不断更新的值', confidence: 0.78, evidence }
   }
   if (/^\[/.test(last) || /^\(/.test(last)) {
-    evidence.push('最终值是序列形态')
-    return { role: '序列状态', confidence: 0.72, evidence }
+    evidence.push('最终是一串数据')
+    return { role: '一串数据', confidence: 0.72, evidence }
   }
   if (stats.changes > 0) {
-    evidence.push('被执行轨迹写入')
-    return { role: '中间状态', confidence: 0.65, evidence }
+    evidence.push('运行过程中被写入过')
+    return { role: '中间值', confidence: 0.65, evidence }
   }
-  evidence.push('被执行轨迹读取')
-  return { role: '输入/只读值', confidence: 0.62, evidence }
+  evidence.push('只被读取，没被改动')
+  return { role: '外部输入', confidence: 0.62, evidence }
 }
 
 function buildVarStats(steps: StepData[], semanticSteps: SemanticStep[]): Map<string, VarStats> {
@@ -252,7 +248,7 @@ function buildVarStats(steps: StepData[], semanticSteps: SemanticStep[]): Map<st
       const s = ensure(name, step)
       s.changes++
       if (sem?.kind === 'loop' || sem?.kind === 'mutation') s.loopWrites++
-      s.evidence.push(`第 ${step.index} 步写入`)
+      s.evidence.push(`第 ${step.index} 步更新`)
     }
     for (const name of reads) {
       const s = ensure(name, step)
@@ -342,18 +338,33 @@ export function useSemanticModel() {
       .sort((a, b) => b.confidence - a.confidence || b.changes - a.changes || a.name.localeCompare(b.name))
   })
 
+  // Backend names are engineering slang — a non-programmer should never see
+  // "dynamic_programming" as the headline. Map the known ones, fall back to
+  // a plain phase-based label otherwise.
+  const ALGORITHM_LABELS: Record<string, string> = {
+    dynamic_programming: '递推积累',
+    accumulate: '累加求和',
+    sorting: '排序整理',
+    searching: '查找筛选',
+    recursion: '递归拆解',
+    traversal: '逐个遍历',
+    string_processing: '文本处理',
+    math_sequence: '数列计算',
+    data_structure_build: '搭建数据结构',
+  }
+
   const algorithmLabel = computed(() => {
     const insight = store.insightResult?.insight
-    const fromInsight = insight?.algorithm_type && insight.algorithm_type !== 'unknown' ? insight.algorithm_type : ''
-    if (fromInsight) return fromInsight
+    const raw = insight?.algorithm_type
+    if (raw && ALGORITHM_LABELS[raw]) return ALGORITHM_LABELS[raw]
     const hasLoop = phases.value.some(p => p.id === 'loop')
-    const hasTable = variableRoles.value.some(v => v.role.includes('表'))
+    const hasTable = variableRoles.value.some(v => v.role.includes('对照表'))
     const hasBranch = phases.value.some(p => p.id === 'branch')
-    if (hasLoop && hasTable) return '迭代 + 状态表'
-    if (hasLoop && hasBranch) return '迭代 + 条件控制'
-    if (hasLoop) return '线性迭代'
-    if (hasBranch) return '条件分支'
-    return '顺序执行'
+    if (hasLoop && hasTable) return '循环 + 对照表'
+    if (hasLoop && hasBranch) return '循环 + 看情况选择'
+    if (hasLoop) return '一圈一圈循环'
+    if (hasBranch) return '看情况选择'
+    return '按顺序执行'
   })
 
   const metrics = computed<SemanticMetric[]>(() => {
