@@ -102,7 +102,6 @@ async function runAnalysis() {
 
     if (store.hasResults) {
       store.activeTab = 'analysis'
-      store.saveToHistory()
     }
   } catch (e: any) {
     store.error = e.message

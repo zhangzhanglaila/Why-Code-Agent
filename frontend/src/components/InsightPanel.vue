@@ -6,14 +6,6 @@ import { useSemanticModel } from '../composables/useSemanticModel'
 const store = useAnalysisStore()
 const model = useSemanticModel()
 
-function timeAgo(ts: number): string {
-  const diff = Date.now() - ts
-  if (diff < 60000) return '刚刚'
-  if (diff < 3600000) return `${Math.floor(diff / 60000)} 分钟前`
-  if (diff < 86400000) return `${Math.floor(diff / 3600000)} 小时前`
-  return `${Math.floor(diff / 86400000)} 天前`
-}
-
 const resultPreview = computed(() => {
   const raw = store.insightResult?.result
   // Backend wraps results as {value, type} — show the value, not the wrapper.
@@ -44,24 +36,6 @@ const resultPreview = computed(() => {
         </div>
       </div>
 
-      <section v-if="store.history.length" class="history-section">
-        <div class="section-head">
-          <h3>最近分析</h3>
-          <button @click="store.clearHistory()">清空</button>
-        </div>
-        <div class="history-list">
-          <button
-            v-for="entry in store.history.slice(0, 5)"
-            :key="entry.id"
-            class="history-item"
-            @click="store.loadFromHistory(entry)"
-          >
-            <span class="history-func">{{ entry.funcName || 'main' }}()</span>
-            <span class="history-insight">{{ entry.oneLiner || entry.algorithmType }}</span>
-            <span class="history-meta">{{ entry.algorithmType || '代码分析' }} · {{ timeAgo(entry.timestamp) }}</span>
-          </button>
-        </div>
-      </section>
     </section>
 
     <section v-else class="result">
@@ -112,8 +86,7 @@ const resultPreview = computed(() => {
 
 .welcome-main,
 .summary,
-.result-value,
-.history-section {
+.result-value {
   border: 1px solid #dbe3ef;
   border-radius: 8px;
   background: #ffffff;
@@ -191,48 +164,10 @@ h3 {
   font-size: 15px;
 }
 
-.section-head button {
-  border: none;
-  background: none;
-  color: #64748b;
-  cursor: pointer;
-}
-
-.history-list,
 .phase-list {
   display: flex;
   flex-direction: column;
   gap: 8px;
-}
-
-.history-item {
-  display: grid;
-  grid-template-columns: minmax(100px, 160px) minmax(0, 1fr) auto;
-  gap: 10px;
-  align-items: center;
-  padding: 10px;
-  border: 1px solid #e2e8f0;
-  border-radius: 7px;
-  background: #ffffff;
-  text-align: left;
-  cursor: pointer;
-}
-
-.history-func {
-  color: #2563eb;
-  font-weight: 800;
-}
-
-.history-insight {
-  color: #334155;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-.history-meta {
-  color: #64748b;
-  font-size: 12px;
 }
 
 .result-value {
@@ -276,9 +211,4 @@ code {
   gap: 5px;
 }
 
-@media (max-width: 720px) {
-  .history-item {
-    grid-template-columns: 1fr;
-  }
-}
 </style>

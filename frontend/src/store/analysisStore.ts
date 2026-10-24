@@ -2,29 +2,6 @@ import { defineStore } from 'pinia'
 import { ref, computed, watch } from 'vue'
 import type { InsightResponse, StepData, DetectedPattern } from '../api/analysis'
 
-interface HistoryEntry {
-  id: string
-  code: string
-  funcName: string
-  timestamp: number
-  oneLiner: string
-  algorithmType: string
-  resultPreview: string
-}
-
-const HISTORY_KEY = 'why-code-history'
-const MAX_HISTORY = 20
-
-function loadHistory(): HistoryEntry[] {
-  try {
-    return JSON.parse(localStorage.getItem(HISTORY_KEY) || '[]')
-  } catch { return [] }
-}
-
-function saveHistory(entries: HistoryEntry[]) {
-  localStorage.setItem(HISTORY_KEY, JSON.stringify(entries.slice(0, MAX_HISTORY)))
-}
-
 export const useAnalysisStore = defineStore('analysis', () => {
   // Input
   const code = ref(`def fibonacci(n=8):
@@ -63,9 +40,6 @@ export const useAnalysisStore = defineStore('analysis', () => {
       highlightedLine.value = 0
     }
   })
-
-  // History
-  const history = ref<HistoryEntry[]>(loadHistory())
 
   // Computed
   const hasResults = computed(() => !!insightResult.value?.success && timeline.value.length > 0)
@@ -443,31 +417,6 @@ export const useAnalysisStore = defineStore('analysis', () => {
     }
   })
 
-  function saveToHistory() {
-    if (!insightResult.value) return
-    const entry: HistoryEntry = {
-      id: Date.now().toString(36),
-      code: code.value.slice(0, 500),
-      funcName: funcName.value || insightResult.value.func_name,
-      timestamp: Date.now(),
-      oneLiner: insightResult.value.insight?.one_liner || '',
-      algorithmType: insightResult.value.insight?.algorithm_type || '',
-      resultPreview: String(insightResult.value.result).slice(0, 80),
-    }
-    // Dedupe by code
-    history.value = [entry, ...history.value.filter(h => h.code !== entry.code)]
-    saveHistory(history.value)
-  }
-
-  function loadFromHistory(entry: HistoryEntry) {
-    code.value = entry.code
-    funcName.value = entry.funcName
-  }
-
-  function clearHistory() {
-    history.value = []
-    saveHistory([])
-  }
 
   return {
     code, language, funcName,
@@ -477,7 +426,6 @@ export const useAnalysisStore = defineStore('analysis', () => {
     analysisCode, analysisFuncName, analysisLanguage,
     currentStep, isPlaying, playSpeed,
     highlightedLine,
-    history,
     hasResults, timeline, totalSteps, safeStep, currentStepData,
     stepDependency, causalEdges,
     callStack, semanticNarrations, currentNarration,
@@ -485,6 +433,5 @@ export const useAnalysisStore = defineStore('analysis', () => {
     frameLifecycle,
     detectedPatterns, currentPattern,
     setCode, goToStep, nextStep, prevStep, reset,
-    saveToHistory, loadFromHistory, clearHistory,
   }
 })

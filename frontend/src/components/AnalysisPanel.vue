@@ -32,19 +32,6 @@ const processText = computed(() => {
   return phases || '顺序执行'
 })
 
-const coverage = computed(() => {
-  const executedLines = new Set(model.steps.value.map(step => step.line).filter(Boolean))
-  // Definition lines (def/class/decorators) are context, not executable
-  // logic — counting them in the denominator fakes a coverage gap.
-  const codeLines = store.analysisCode
-    .split(/\r?\n/)
-    .map((text, i) => ({ line: i + 1, text: text.trim() }))
-    .filter(item => item.text && !item.text.startsWith('#'))
-    .filter(item => !/^(async\s+def|def|class|@)\b/.test(item.text))
-  const covered = codeLines.filter(item => executedLines.has(item.line)).length
-  return { covered, total: codeLines.length }
-})
-
 const lineExplanations = computed(() => {
   const byLine = new Map<number, typeof model.semanticSteps.value>()
   for (const step of model.semanticSteps.value) {
@@ -99,10 +86,7 @@ function jumpToReplay() {
         <span class="eyebrow">一眼看懂</span>
         <h2>{{ model.algorithmLabel.value }}</h2>
         <p>{{ plainConclusion }}</p>
-        <div class="hero-meta">
-          <button class="primary-link" @click="jumpToReplay">看逐步回放</button>
-          <span class="hero-fact">一共跑了 {{ model.steps.value.length }} 小步，其中 {{ coverage.covered }} / {{ coverage.total }} 行代码被执行到</span>
-        </div>
+        <button class="primary-link" @click="jumpToReplay">看逐步回放</button>
       </div>
     </section>
 
@@ -129,55 +113,31 @@ function jumpToReplay() {
       <span>需要联网、读写文件、要人输入，或者跑非常久的代码，只能解释真实运行到的那部分。</span>
     </section>
 
-    <div class="main-grid">
-      <section class="section">
-        <div class="section-head">
-          <h3>每个东西是干嘛的</h3>
-          <p>代码里的每个名字都有自己的任务。</p>
-        </div>
-        <div class="var-list">
-          <article
-            v-for="variable in model.variableRoles.value.slice(0, 8)"
-            :key="variable.name"
-            class="var-item"
-            :style="{ '--role': variable.color }"
-          >
-            <div class="var-title">
-              <strong>{{ variable.name }}</strong>
-              <span>{{ variable.role }}</span>
-            </div>
-            <div class="var-flow">
-              <code>{{ variable.firstValue || '初始未记录' }}</code>
-              <b>-></b>
-              <code>{{ variable.lastValue || '最终未记录' }}</code>
-            </div>
-            <p>{{ variable.evidence.join('；') }}</p>
-          </article>
-        </div>
-      </section>
-
-      <section class="section">
-        <div class="section-head">
-          <h3>整个过程分几个阶段</h3>
-          <p>不是猜的，是按真实运行的步骤归类。</p>
-        </div>
-        <div class="phase-list">
-          <article
-            v-for="phase in model.phases.value"
-            :key="phase.id"
-            class="phase-item"
-            :style="{ '--phase': phase.color }"
-          >
-            <div>
-              <strong>{{ phase.title }}</strong>
-              <span>{{ phase.steps.length }} 步</span>
-            </div>
-            <p>{{ phase.summary }}</p>
-            <em>代码行 {{ phase.lines.join(', ') || '-' }}</em>
-          </article>
-        </div>
-      </section>
-    </div>
+    <section class="section">
+      <div class="section-head">
+        <h3>每个东西是干嘛的</h3>
+        <p>代码里的每个名字都有自己的任务。</p>
+      </div>
+      <div class="var-list">
+        <article
+          v-for="variable in model.variableRoles.value.slice(0, 8)"
+          :key="variable.name"
+          class="var-item"
+          :style="{ '--role': variable.color }"
+        >
+          <div class="var-title">
+            <strong>{{ variable.name }}</strong>
+            <span>{{ variable.role }}</span>
+          </div>
+          <div class="var-flow">
+            <code>{{ variable.firstValue || '初始未记录' }}</code>
+            <b>-></b>
+            <code>{{ variable.lastValue || '最终未记录' }}</code>
+          </div>
+          <p>{{ variable.evidence.join('；') }}</p>
+        </article>
+      </div>
+    </section>
 
     <section class="section line-section">
       <div class="section-head">
@@ -271,19 +231,6 @@ h2 {
   cursor: pointer;
 }
 
-.hero-meta {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  flex-wrap: wrap;
-  margin-top: 12px;
-}
-
-.hero-fact {
-  color: #64748b;
-  font-size: 13px;
-}
-
 .flow-card span {
   color: #64748b;
   font-size: 12px;
@@ -294,7 +241,6 @@ h2 {
 .limits span,
 .section-head p,
 .var-item p,
-.phase-item p,
 .line-row p,
 .line-row em {
   color: #64748b;
@@ -355,12 +301,6 @@ code {
   color: #9a3412;
 }
 
-.main-grid {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
-  gap: 12px;
-}
-
 .section-head {
   padding: 12px;
   border-bottom: 1px solid #e2e8f0;
@@ -372,53 +312,36 @@ h3 {
 }
 
 .var-list,
-.phase-list {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  padding: 12px;
-}
-
-.var-item,
-.phase-item {
+.var-item {
   display: flex;
   flex-direction: column;
   gap: 7px;
   padding: 10px;
   border: 1px solid #e2e8f0;
-  border-left: 4px solid var(--role, var(--phase));
+  border-left: 4px solid var(--role, #475569);
   border-radius: 7px;
   background: #ffffff;
 }
 
-.var-title,
-.phase-item > div {
+.var-title {
   display: flex;
   align-items: center;
   gap: 8px;
 }
 
-.var-title strong,
-.phase-item strong {
+.var-title strong {
   flex: 1;
   color: #0f172a;
 }
 
-.var-title span,
-.phase-item span {
+.var-title span {
   flex: 0 0 auto;
   padding: 3px 7px;
   border-radius: 999px;
-  background: color-mix(in srgb, var(--role, var(--phase)), white 86%);
-  color: var(--role, var(--phase));
+  background: color-mix(in srgb, var(--role, #475569), white 86%);
+  color: var(--role, #475569);
   font-size: 11px;
   font-weight: 800;
-}
-
-.phase-item em {
-  color: #475569;
-  font-size: 12px;
-  font-style: normal;
 }
 
 .var-flow {

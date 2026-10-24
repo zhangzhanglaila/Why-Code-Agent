@@ -193,13 +193,11 @@ function syncToStore() {
   nextTick(() => { isInternal.value = false })
 }
 
-// Speed control
+// Speed control — three plain choices; a viewer does not need 0.25x gradations
 const speedOptions = [
-  { label: '0.25x', value: 2400 },
-  { label: '0.5x', value: 1200 },
-  { label: '1x', value: 600 },
-  { label: '2x', value: 300 },
-  { label: '4x', value: 150 },
+  { label: '慢', value: 1200 },
+  { label: '正常', value: 600 },
+  { label: '快', value: 300 },
 ]
 
 function setSpeed(ms: number) {
@@ -285,6 +283,13 @@ const causalSentences = computed(() => causal.value?.causal_sentences || [])
 const causalDistance = computed(() => causal.value?.causal_distance || 0)
 const divergencePoint = computed(() => causal.value?.divergence_point)
 
+// Link rows only earn their space when something actually went wrong —
+// for a healthy run the plain sentences below tell the same story with
+// far less repetition.
+const showChainLinks = computed(() =>
+  causalChainLinks.value.some(l => l.role === 'root_cause' || l.role === 'failure_point')
+)
+
 // Re-run the light-up each time a new chain arrives
 const chainRevealed = ref(false)
 watch(() => causalChainLinks.value.map((l: any) => `${l.var}@${l.step}:${l.role}`).join('|'), async () => {
@@ -316,24 +321,6 @@ function getCausalRole(stepIdx: number): string {
     </div>
 
     <template v-else>
-      <!-- Header: execution stats -->
-      <div class="replay-header">
-        <div class="stat-row">
-          <span class="stat">
-            <span class="stat-value">{{ totalSteps }}</span>
-            <span class="stat-label">小步</span>
-          </span>
-          <span class="stat">
-            <span class="stat-value">{{ execStats.totalVars }}</span>
-            <span class="stat-label">个东西在变</span>
-          </span>
-          <span class="stat">
-            <span class="stat-value">{{ execStats.totalChanges }}</span>
-            <span class="stat-label">次变化</span>
-          </span>
-        </div>
-      </div>
-
       <!-- Playback controls -->
       <div class="playback-bar">
         <div class="transport-controls">
@@ -542,7 +529,7 @@ function getCausalRole(stepIdx: number): string {
         </div>
 
         <!-- Chain links: light up from RESULT back to ORIGIN on arrival -->
-        <div class="causal-chain" :class="{ revealed: chainRevealed }">
+        <div class="causal-chain" :class="{ revealed: chainRevealed }" v-if="showChainLinks">
           <div
             v-for="(link, i) in causalChainLinks"
             :key="i"
@@ -641,38 +628,6 @@ function getCausalRole(stepIdx: number): string {
 }
 
 /* ─── Header ──────────────────────────────────────────── */
-.replay-header {
-  display: flex;
-  align-items: center;
-  gap: 16px;
-  padding: 8px 12px;
-  background: rgba(59, 130, 246, 0.04);
-  border: 1px solid rgba(59, 130, 246, 0.12);
-  border-radius: 6px;
-}
-
-.stat-row {
-  display: flex;
-  gap: 16px;
-}
-
-.stat {
-  display: flex;
-  align-items: baseline;
-  gap: 4px;
-}
-
-.stat-value {
-  font-size: 18px;
-  font-weight: 700;
-  color: var(--primary);
-}
-
-.stat-label {
-  font-size: 14px;
-  color: var(--text-muted);
-}
-
 /* ─── Playback bar ────────────────────────────────────── */
 .playback-bar {
   display: flex;
