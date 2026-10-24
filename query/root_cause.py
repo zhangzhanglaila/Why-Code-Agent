@@ -77,14 +77,55 @@ class RootCauseQuery:
             )
 
         path = self._best_back_path(node_id, max_depth, project_root)
+        return self._clean_chain(path, project_root)
+
+    def _clean_chain(
+        self,
+        path: List[Tuple[str, Optional[str], Optional[EdgeType]]],
+        project_root: Optional[str],
+    ) -> List[dict]:
+        """Turn the raw best path into a presentable chain.
+
+        Pass-through nodes (empty lines, def/import lines, external files) are
+        context, not causes — they are dropped so the chain reads as a causal
+        story. The error node and the final root cause node are always kept,
+        as are config nodes.
+        """
+        if not path:
+            return []
+
+        def keep(i: int, node: Optional[CodeNode]) -> bool:
+            if node is None:
+                return False
+            if i == 0 or i == len(path) - 1:
+                return True
+            if node.node_type == "CONFIG":
+                return True
+            if self._is_boring_line(node):
+                return False
+            if self._is_external_file(node.file_path, project_root):
+                return False
+            return True
+
+        kept: List[Tuple[int, CodeNode]] = []
+        for i, (nid, _, _) in enumerate(path):
+            node = self.graph.get_node(nid)
+            if keep(i, node):
+                kept.append((i, node))
+        if not kept:
+            return []
 
         chain: List[dict] = []
-        for depth, (nid, parent_id, etype) in enumerate(path):
-            node = self.graph.get_node(nid)
-            if not node:
-                continue
+        for depth, (i, node) in enumerate(kept):
+            _, parent_id, etype = path[i]
+            # When intermediate pass-through nodes were dropped, attribute the
+            # link to the nearest kept node towards the error; the edge type
+            # stays the final hop into this node.
+            if i > 0:
+                prev_kept = max(j for j, _ in kept if j < i)
+                parent_id = path[prev_kept][0]
             chain.append({
-                "node_id": nid,
+                "node_id": node.node_id,
                 "file_path": node.file_path,
                 "line_number": node.line_number,
                 "code_content": node.code_content,
@@ -93,7 +134,7 @@ class RootCauseQuery:
                 "depth": depth,
                 "incoming_edges": (
                     [{"from": parent_id, "type": etype.value}]
-                    if etype is not None
+                    if (etype is not None and i > 0)
                     else []
                 ),
             })
@@ -312,7 +353,12 @@ class RootCauseQuery:
         if not chain:
             return f"No causal chain found for {node_id}"
 
+        root_dir = self.project_root
+        if root_dir is None and chain[0]["file_path"]:
+            root_dir = os.path.dirname(os.path.abspath(chain[0]["file_path"]))
+
         lines = ["=== Causal Chain (error → root cause) ===\n"]
+        last = len(chain) - 1
         for i, link in enumerate(chain):
             indent = "  " * i
             edge_info = ""
@@ -320,15 +366,31 @@ class RootCauseQuery:
                 edge_types = [e["type"] for e in link["incoming_edges"]]
                 edge_info = f" [{', '.join(edge_types)}]"
 
-            is_root = i == len(chain) - 1
-            lines.append(
-                f"{indent}{'🔴 ' if link['node_type'] == 'ERROR' else '  '}"
-                f"{link['node_id']}: {link['code_content']}"
-                f"{edge_info}"
-            )
-            if link["semantic_label"]:
-                lines.append(f"{indent}  → {link['semantic_label']}")
+            if link["node_type"] == "CONFIG":
+                where = link["node_id"]
+            else:
+                where = f"{self._display_path(link['file_path'], root_dir)}:{link['line_number']}"
+
+            if link["node_type"] == "ERROR":
+                marker = "🔴"
+            elif i == last:
+                marker = "🎯"
+            else:
+                marker = "  "
+            lines.append(f"{indent}{marker} {where}: {link['code_content']}{edge_info}")
 
         lines.append(f"\nRoot cause: {chain[-1]['node_id']}")
         lines.append(f"  {chain[-1]['code_content']}")
         return "\n".join(lines)
+
+    def _display_path(self, file_path: str, root_dir: Optional[str]) -> str:
+        if not file_path:
+            return "?"
+        if root_dir:
+            try:
+                rel = os.path.relpath(file_path, root_dir)
+                if not rel.startswith(".."):
+                    return rel
+            except ValueError:
+                pass
+        return file_path
