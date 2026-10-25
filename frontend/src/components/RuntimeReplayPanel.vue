@@ -633,7 +633,7 @@ function getCausalRole(stepIdx: number): string {
         <div class="causal-header">
           <span class="causal-icon">🔗</span>
           <span class="causal-title">结果是怎么来的</span>
-          <span class="causal-distance">从起点到结果隔了 {{ causalDistance }} 步</span>
+          
         </div>
 
         <!-- Chain links: light up from RESULT back to ORIGIN on arrival -->
