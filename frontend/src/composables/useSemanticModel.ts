@@ -4,6 +4,8 @@ import { useAnalysisStore } from '../store/analysisStore'
 
 type PhaseKind = 'input' | 'setup' | 'loop' | 'branch' | 'mutation' | 'output'
 
+export interface LogicStep { text: string; step?: number }
+
 export interface SemanticPhase {
   id: PhaseKind
   title: string
@@ -446,6 +448,146 @@ export function useSemanticModel() {
     return `${facts.join('，')}。`
   })
 
+  // ─── 思路卡：这段代码的"想法"，而不是逐行发生了什么 ───────────────
+  // 从执行轨迹检测可教学的结构（过滤收集 / 累加 / 记忆表 / 双变量推进 /
+  // 求最值 / 递归），每个模式翻成一句策略；没检测到模式就不渲染卡片。
+  const logicSteps = computed<LogicStep[]>(() => {
+    const steps = semanticSteps.value
+    if (!steps.length) return []
+
+    // Recursion tells its own story — the waterfall shows the layers.
+    const events = (store.callGraph || []) as any[]
+    if (events.length) {
+      const callCounts = new Map<string, number>()
+      let deepest = 0
+      for (const e of events) {
+        callCounts.set(e.function, (callCounts.get(e.function) || 0) + 1)
+        deepest = Math.max(deepest, e.depth || 0)
+      }
+      const recursiveFn = [...callCounts.entries()].find(([, n]) => n > 1)
+      if (recursiveFn) {
+        return [
+          { text: `碰到大问题先交给小一号的自己：${recursiveFn[0]} 调用了自己，最深套了 ${deepest} 层` },
+          { text: `最简单的那一层不用再拆，直接给出答案` },
+          { text: `然后每一层拿着里层的答案收尾，结果一层层传回来` },
+        ]
+      }
+    }
+
+    const loopPhase = phases.value.find(p => p.id === 'loop')
+    if (!loopPhase || !loopPhase.steps.length) return []
+    // Phases group by kind, so loop-body mutations/branches live in other
+    // groups — the loop's span (first…last loop step) is what defines its body.
+    const lo = Math.min(...loopPhase.steps)
+    const hi = Math.max(...loopPhase.steps)
+    const inLoop = steps.filter(s => s.index >= lo && s.index <= hi)
+    const loopCode = inLoop.map(s => s.code)
+
+    let loopVar = ''
+    let loopSource = ''
+    let loopHeaderStep: number | undefined
+    for (const s of inLoop) {
+      const m = s.code.match(/^for\s+(\w+)\s+in\s+(.+):/)
+      if (m) {
+        loopVar = m[1]
+        loopSource = m[2].trim()
+        loopHeaderStep = s.index
+        break
+      }
+    }
+    if (!loopVar) return []
+
+    const body = inLoop.filter(s => s.kind === 'mutation' || s.kind === 'branch')
+    const bodyCode = body.map(s => s.code)
+    const hasBranch = inLoop.some(s => s.kind === 'branch')
+
+    const collected: { text: string; step?: number }[] = []
+
+    // 过滤收集：分支里往列表 append
+    const appendMatch = (() => {
+      for (const s of body) {
+        const m = s.code.match(/(\w+)\.append\(\s*(\w+)?\s*\)/)
+        if (m && hasBranch) return { list: m[1], step: s.index }
+      }
+      return null
+    })()
+    if (appendMatch) {
+      collected.push({
+        text: `满足条件的就收进 ${appendMatch.list}，不符合的直接跳过`,
+        step: appendMatch.step,
+      })
+    }
+
+    // 累加：+= 或 x = x + …
+    const accMatch = (() => {
+      for (const s of body) {
+        const m = s.code.match(/(\w+)\s*\+=/) || s.code.match(/(\w+)\s*=\s*\1\s*\+/)
+        if (m) return { name: m[1], step: s.index }
+      }
+      return null
+    })()
+    if (accMatch && (!appendMatch || accMatch.name !== appendMatch.list)) {
+      collected.push({ text: `需要的数顺手累加进 ${accMatch.name}`, step: accMatch.step })
+    }
+
+    // 记忆表：按下标写某个对照表变量（之后还会读它）
+    const memoRole = variableRoles.value.find(v => v.role.includes('对照表'))
+    const memoWrite = (() => {
+      for (const s of body) {
+        const m = s.code.match(/^(\w+)\s*\[[^\]]+\]\s*=/)
+        if (m && memoRole && m[1] === memoRole.name) return { name: m[1], step: s.index }
+      }
+      return null
+    })()
+    if (memoWrite) {
+      collected.push({ text: `刚算出的结果存进 ${memoWrite.name}，之后要直接查它`, step: memoWrite.step })
+    }
+
+    // 双变量推进：a, b = b, …（两个旧值一起决定两个新值）
+    const pairMatch = (() => {
+      for (const s of body) {
+        const m = s.code.match(/^(\w+),\s*(\w+)\s*=\s*(\w+),\s*(.+)$/)
+        if (m) return { a: m[1], b: m[2], step: s.index }
+      }
+      return null
+    })()
+    if (pairMatch) {
+      collected.push({
+        text: `${pairMatch.a}、${pairMatch.b} 搭配着往前走：一个接过旧值，一个长出下一个`,
+        step: pairMatch.step,
+      })
+    }
+
+    // 求最值：分支条件是和某个变量比大小
+    const bestMatch = (() => {
+      for (const s of body.filter(x => x.kind === 'branch')) {
+        const m = s.code.match(/^if\s+\w+\s*(>)\s*(\w+)/) || s.code.match(/^if\s+\w+\s*(<)\s*(\w+)/)
+        if (m) return { op: m[1], step: s.index }
+      }
+      return null
+    })()
+    if (bestMatch && !appendMatch) {
+      collected.push({
+        text: bestMatch.op === '>'
+          ? `目前最大的记下来，碰到更大的就替换`
+          : `目前最小的记下来，碰到更小的就替换`,
+        step: bestMatch.step,
+      })
+    }
+
+    const result = variableRoles.value.find(v => v.role === '装最终结果的')
+    const out: LogicStep[] = []
+    out.push({
+      text: `一遍走过 ${loopSource || '所有元素'}：${loopVar} 逐个轮到`,
+      step: loopHeaderStep,
+    })
+    out.push(...collected.slice(0, 2))
+    if (result) {
+      out.push({ text: `最后把 ${result.name} 交出去` })
+    }
+    return out.slice(0, 4)
+  })
+
   return {
     steps,
     semanticSteps,
@@ -457,5 +599,6 @@ export function useSemanticModel() {
     hotLines,
     summary,
     storyLine,
+    logicSteps,
   }
 }

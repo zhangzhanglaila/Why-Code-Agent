@@ -86,6 +86,18 @@ function jumpToReplay() {
         <span class="eyebrow">一眼看懂</span>
         <h2>{{ model.algorithmLabel.value }}</h2>
         <p>{{ plainConclusion }}</p>
+        <ol v-if="model.logicSteps.value.length" class="logic-list">
+          <li
+            v-for="(s, i) in model.logicSteps.value"
+            :key="i"
+            :class="{ clickable: s.step != null }"
+            @click="s.step != null && jumpToStep(s.step)"
+          >
+            <span class="logic-no">{{ i + 1 }}</span>
+            <span class="logic-text">{{ s.text }}</span>
+            <span v-if="s.step != null" class="logic-go">看这一步 →</span>
+          </li>
+        </ol>
         <button class="primary-link" @click="jumpToReplay">看逐步回放</button>
       </div>
     </section>
@@ -194,6 +206,68 @@ function jumpToReplay() {
 
 .hero-main {
   padding: 18px;
+}
+
+.logic-list {
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  margin: 14px 0 0;
+  padding: 12px;
+  border: 1px dashed #c7d2e5;
+  border-radius: 8px;
+  background: #f8fafc;
+}
+
+.logic-list li {
+  display: flex;
+  align-items: baseline;
+  gap: 9px;
+  font-size: 14px;
+  color: #0f172a;
+}
+
+.logic-list li.clickable {
+  cursor: pointer;
+}
+
+.logic-list li.clickable:hover {
+  background: #eef2f7;
+  border-radius: 5px;
+}
+
+.logic-no {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  border-radius: 50%;
+  background: var(--primary-soft);
+  color: var(--primary);
+  font-size: 12px;
+  font-weight: 800;
+  transform: translateY(3px);
+}
+
+.logic-text {
+  flex: 1;
+  min-width: 0;
+}
+
+.logic-go {
+  flex: 0 0 auto;
+  color: var(--primary);
+  font-size: 12px;
+  font-weight: 700;
+  opacity: 0;
+  transition: opacity 0.15s;
+}
+
+.logic-list li.clickable:hover .logic-go {
+  opacity: 1;
 }
 
 .eyebrow {
