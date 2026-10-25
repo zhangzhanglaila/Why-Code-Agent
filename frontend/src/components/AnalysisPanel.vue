@@ -1,10 +1,43 @@
 <script setup lang="ts">
-import { computed } from 'vue'
+import { computed, ref } from 'vue'
 import { useAnalysisStore } from '../store/analysisStore'
 import { useSemanticModel } from '../composables/useSemanticModel'
 
+const emit = defineEmits<{ rerun: [] }>()
 const store = useAnalysisStore()
 const model = useSemanticModel()
+
+const showExperiment = ref(false)
+const draftInputs = ref<Record<string, string>>({})
+
+const inputs = computed(() => store.insightResult?.inputs || [])
+
+function inputText(v: unknown): string {
+  if (v == null) return ''
+  if (typeof v === 'object') return JSON.stringify(v)
+  return String(v)
+}
+
+function parseInput(raw: string): unknown {
+  const t = raw.trim()
+  if (!t) return undefined
+  try {
+    return JSON.parse(t)
+  } catch {
+    return t
+  }
+}
+
+function rerunWithInputs() {
+  const parsed: Record<string, unknown> = {}
+  for (const [k, v] of Object.entries(draftInputs.value)) {
+    const val = parseInput(v)
+    if (val !== undefined) parsed[k] = val
+  }
+  store.argOverrides = parsed
+  showExperiment.value = false
+  emit('rerun')
+}
 
 const resultPreview = computed(() => {
   const raw = store.insightResult?.result
@@ -99,6 +132,27 @@ function jumpToReplay() {
           </li>
         </ol>
         <button class="primary-link" @click="jumpToReplay">看逐步回放</button>
+
+        <div class="experiment">
+          <button class="experiment-toggle" @click="showExperiment = !showExperiment">
+            🔄 换个输入试试{{ showExperiment ? ' ▾' : ' ▸' }}
+          </button>
+          <div v-if="showExperiment" class="experiment-body">
+            <p class="experiment-hint">改一改输入，看看结果和过程怎么跟着变——逻辑就藏在这种变化里。</p>
+            <div v-for="item in inputs" :key="item.name" class="experiment-row">
+              <span class="experiment-name">{{ item.name }}</span>
+              <input
+                v-model="draftInputs[item.name]"
+                class="experiment-input"
+                :placeholder="inputText(item.value)"
+                @focus="draftInputs[item.name] = draftInputs[item.name] ?? inputText(item.value)"
+              />
+            </div>
+            <button class="btn btn-primary experiment-run" :disabled="store.loading" @click="rerunWithInputs">
+              {{ store.loading ? '运行中...' : '用新输入重新运行' }}
+            </button>
+          </div>
+        </div>
       </div>
     </section>
 
@@ -268,6 +322,71 @@ function jumpToReplay() {
 
 .logic-list li.clickable:hover .logic-go {
   opacity: 1;
+}
+
+.experiment {
+  margin-top: 12px;
+}
+
+.experiment-toggle {
+  border: none;
+  background: none;
+  color: var(--primary);
+  font-size: 14px;
+  font-weight: 700;
+  cursor: pointer;
+  padding: 0;
+}
+
+.experiment-body {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 8px;
+  padding: 12px;
+  border: 1px dashed #c7d2e5;
+  border-radius: 8px;
+  background: #f8fafc;
+}
+
+.experiment-hint {
+  color: #64748b;
+  font-size: 13px;
+}
+
+.experiment-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.experiment-name {
+  flex: 0 0 90px;
+  font-family: monospace;
+  font-size: 13px;
+  color: #334155;
+  text-align: right;
+}
+
+.experiment-input {
+  flex: 1;
+  min-width: 0;
+  padding: 6px 8px;
+  border: 1px solid #cbd5e1;
+  border-radius: 6px;
+  font-family: monospace;
+  font-size: 13px;
+  background: #ffffff;
+  color: #0f172a;
+}
+
+.experiment-input:focus {
+  outline: none;
+  border-color: var(--primary);
+}
+
+.experiment-run {
+  align-self: flex-start;
 }
 
 .eyebrow {

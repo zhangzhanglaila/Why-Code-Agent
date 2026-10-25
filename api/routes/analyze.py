@@ -95,7 +95,7 @@ async def analyze(req: AnalyzeRequest):
 @router.post("/api/insight")
 async def get_insight(req: InsightRequest, container: AppContainer = Depends(get_container)):
     """Get cognitive-level insight for code."""
-    return container.analysis_service.build_insight_response(req.code, req.func_name, req.language)
+    return container.analysis_service.build_insight_response(req.code, req.func_name, req.language, req.arg_overrides)
 
 
 @router.post("/api/ds-viz")

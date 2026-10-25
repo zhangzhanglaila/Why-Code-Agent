@@ -80,12 +80,13 @@ async function runAnalysis() {
   const requestCode = store.code
   const requestFuncName = store.funcName
   const requestLanguage = store.language
+  const requestOverrides = { ...store.argOverrides }
   store.loading = true
   store.error = ''
   store.reset()
   try {
     const [insightRes, causalRes, failureRes] = await Promise.allSettled([
-      getInsight(requestCode, requestFuncName, requestLanguage),
+      getInsight(requestCode, requestFuncName, requestLanguage, requestOverrides),
       getCausalChain(requestCode, requestFuncName, requestLanguage),
       getFailureAttribution(requestCode, requestFuncName, requestLanguage),
     ])
@@ -182,7 +183,7 @@ onUnmounted(() => window.removeEventListener('keydown', onKeydown))
 
       <div class="panels">
         <InsightPanel v-if="!store.hasResults && !store.loading" />
-        <AnalysisPanel v-if="store.activeTab === 'analysis' && store.hasResults" />
+        <AnalysisPanel v-if="store.activeTab === 'analysis' && store.hasResults" @rerun="runAnalysis" />
         <RuntimeReplayPanel v-if="store.activeTab === 'replay' && store.hasResults" />
       </div>
     </div>

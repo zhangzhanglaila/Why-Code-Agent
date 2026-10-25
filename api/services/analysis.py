@@ -26,6 +26,7 @@ from api.services.helpers import normalize_code_entrypoint, import_code_as_modul
 
 def prepare_execution(
     code: str, func_name: str = "", language: str = "python",
+    arg_overrides: Optional[Dict[str, Any]] = None,
 ) -> Tuple[Any, Any, ExecutionTimeline, Any, Optional[str]]:
     """Common execution pipeline: extract func → import → infer args → record.
 
@@ -45,6 +46,17 @@ def prepare_execution(
     func_file = os.path.abspath(func.__code__.co_filename)
 
     inferred_args, arg_meta = infer_args(func, code)
+    if arg_overrides:
+        # Apply by parameter name, in the same order infer_args built them.
+        names = [
+            p for p in inspect.signature(func).parameters
+            if p not in ("self", "cls")
+        ]
+        args_list = list(inferred_args)
+        for i, name in enumerate(names):
+            if name in arg_overrides:
+                args_list[i] = arg_overrides[name]
+        inferred_args = tuple(args_list)
     result, timeline = record_function(func, *inferred_args, target_files={func_file})
     if wrapped_script:
         for step in timeline.steps:
@@ -137,11 +149,14 @@ def build_semantic_context(timeline: ExecutionTimeline) -> dict:
 
 def build_insight_response(
     code: str, func_name: str = "", language: str = "python",
+    arg_overrides: Optional[Dict[str, Any]] = None,
 ) -> dict:
     """Full insight pipeline: execute → analyze → build response."""
     func_file = None
     try:
-        module, func, timeline, result, func_file = prepare_execution(code, func_name, language)
+        module, func, timeline, result, func_file = prepare_execution(
+            code, func_name, language, arg_overrides=arg_overrides,
+        )
     except Exception as e:
         return {"success": False, "error": str(e), "error_type": type(e).__name__, "traceback": traceback.format_exc()}
 
@@ -150,6 +165,7 @@ def build_insight_response(
         from reasoning.result_explainer import explain_result
 
         actual_func_name = getattr(func, "__name__", None) or func_name
+        sig = inspect.signature(func)
         steps_data = build_steps_data(timeline)
         insight = summarize_insight(timeline, result, actual_func_name)
         explanation = explain_result(timeline, result, actual_func_name)
@@ -174,6 +190,17 @@ def build_insight_response(
             "success": True,
             "session_id": session_id,
             "func_name": actual_func_name,
+            "inputs": [
+                {
+                    "name": p,
+                    "value": (arg_overrides or {}).get(
+                        p,
+                        sig.parameters[p].default if sig.parameters[p].default is not inspect.Parameter.empty else None,
+                    ),
+                    "has_default": sig.parameters[p].default is not inspect.Parameter.empty,
+                }
+                for p in sig.parameters if p not in ("self", "cls")
+            ],
             "insight": insight,
             "explanation": explanation,
             "result": {"value": repr(result), "type": type(result).__name__},

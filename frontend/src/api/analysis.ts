@@ -14,11 +14,18 @@ export interface DetectedPattern {
   sub_patterns?: string[]
 }
 
+export interface InsightInput {
+  name: string
+  value: unknown
+  has_default: boolean
+}
+
 export interface InsightResponse {
   success?: boolean
   error?: string
   error_type?: string
   session_id?: string
+  inputs?: InsightInput[]
   result: any
   func_name: string
   insight: {
@@ -286,10 +293,13 @@ export async function analyzeCode(code: string, language = 'python', errorLine?:
   return _requestJson<AnalyzeResponse>(res, 'Graph')
 }
 
-export async function getInsight(code: string, funcName = '', language = 'python'): Promise<InsightResponse> {
+export async function getInsight(
+  code: string, funcName = '', language = 'python',
+  argOverrides?: Record<string, unknown>,
+): Promise<InsightResponse> {
   const res = await fetch(`${API_BASE}/api/insight`, {
     method: 'POST', headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ code, func_name: funcName, language }),
+    body: JSON.stringify({ code, func_name: funcName, language, arg_overrides: argOverrides }),
   })
   return _requestJson<InsightResponse>(res, 'Insight')
 }

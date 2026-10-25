@@ -1,6 +1,6 @@
 """Analyze schemas — Request models for analysis endpoints."""
 
-from typing import Optional
+from typing import Any, Dict, Optional
 from pydantic import BaseModel
 
 
@@ -15,6 +15,7 @@ class InsightRequest(BaseModel):
     code: str
     func_name: str = ""
     language: str = "python"
+    arg_overrides: Optional[Dict[str, Any]] = None
 
 
 class DSVizRequest(BaseModel):
