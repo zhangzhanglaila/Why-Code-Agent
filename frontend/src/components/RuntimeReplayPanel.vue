@@ -46,7 +46,9 @@ const varChanges = computed<VarChange[]>(() => {
         prevType: '', currType: snap.type || '',
         flash: true
       })
-    } else if (snap.value !== prevSnap.value || snap.changed) {
+    } else if (snap.value !== prevSnap.value) {
+      // 值相同就标"没变"——重新绑定但值不变（如 b = a + b 算出同一个数）
+      // 对读者来说就是没变，标"变化了"反而自相矛盾。
       changes.push({
         name, type: 'changed',
         prevValue: prevSnap.value, currValue: snap.value,
@@ -107,6 +109,43 @@ const eventNarration = computed(() => {
     pointerMove: step.pointer_move || null,
   }
 })
+
+const TYPE_LABELS: Record<string, string> = {
+  int: '整数', float: '小数', str: '文本', list: '列表', dict: '字典',
+  set: '集合', tuple: '元组', bool: '真假值', NoneType: '空值',
+}
+
+function typeName(t: string): string {
+  if (!t) return ''
+  return TYPE_LABELS[t] || t
+}
+
+const TAG_LABELS: Record<string, string> = {
+  tuple_unpack: '一次赋多个值',
+  accumulation: '累加',
+  branch: '看情况选择',
+  class_definition: '定义类',
+  function_call: '调用函数',
+  function_definition: '定义函数',
+  list_mutation: '列表内容变化',
+  append: '追加',
+  loop: '循环',
+  iteration: '迭代一圈',
+  loop_control: '循环控制',
+  node_creation: '新建节点',
+  heap_alloc: '开新对象',
+  null_check: '判空',
+  base_case: '递归到头了',
+  pointer: '指针',
+  mutation: '内容变化',
+  traversal: '遍历',
+  recursion: '递归',
+  return: '返回',
+}
+
+const translatedTags = computed(() =>
+  (eventNarration.value?.tags || []).map((t: string) => TAG_LABELS[t]).filter(Boolean)
+)
 
 const EVENT_LABELS: Record<string, string> = {
   assignment: '赋值', condition: '判断', recursive_call: '递归调用',
@@ -527,17 +566,17 @@ function getCausalRole(stepIdx: number): string {
               <div class="var-header">
                 <span class="var-name">{{ v.name }}</span>
                 <span :class="['var-badge', v.type]">
-                  {{ v.type === 'new' ? '新出现' : v.type === 'changed' ? '变化了' : v.type === 'removed' ? '消失了' : '' }}
+                  {{ v.type === 'new' ? '新出现' : v.type === 'changed' ? '变化了' : v.type === 'removed' ? '消失了' : '没变' }}
                 </span>
-                <span class="var-type">{{ v.currType || v.prevType }}</span>
+                <span class="var-type">{{ typeName(v.currType || v.prevType) }}</span>
               </div>
               <div class="var-values">
                 <div v-if="v.type === 'changed' || v.type === 'removed'" class="val-prev">
-                  <span class="val-label">prev:</span>
+                  <span class="val-label">原来：</span>
                   <span class="val-text">{{ v.prevValue?.slice(0, 40) || '—' }}</span>
                 </div>
                 <div v-if="v.type !== 'removed'" class="val-curr">
-                  <span class="val-label">curr:</span>
+                  <span class="val-label">{{ v.type === 'changed' ? '变成：' : '值是：' }}</span>
                   <span class="val-text">{{ v.currValue?.slice(0, 40) || '—' }}</span>
                 </div>
               </div>
@@ -571,8 +610,8 @@ function getCausalRole(stepIdx: number): string {
             </div>
 
             <!-- Semantic tags -->
-            <div v-if="eventNarration.tags.length" class="tags-row">
-              <span v-for="tag in eventNarration.tags" :key="tag" class="tag-chip">
+            <div v-if="translatedTags.length" class="tags-row">
+              <span v-for="tag in translatedTags" :key="tag" class="tag-chip">
                 {{ tag }}
               </span>
             </div>
