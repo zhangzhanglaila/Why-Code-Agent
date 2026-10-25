@@ -164,7 +164,11 @@ function inferVariableRole(name: string, stats: VarStats, steps: StepData[]): { 
   const last = stats.lastValue
   const codes = steps.map(s => cleanCode(s.code))
   const writesInLoop = stats.loopWrites > 0
-  const returned = codes.some(c => new RegExp(`^return\\b.*\\b${name}\\b`).test(c))
+  // 多函数轨迹里辅助函数也会 return——只有全局最后一条 return（入口函数
+  // 的收尾）里出现的变量才配得上"装最终结果的"。
+  const returnLines = codes.filter(c => /^return\b/.test(c))
+  const finalReturn = returnLines[returnLines.length - 1] || ''
+  const returned = finalReturn ? new RegExp(`\\b${name}\\b`).test(finalReturn) : false
   const iterated = codes.some(c => new RegExp(`^for\\s+${name}\\b`).test(c))
   const indexedWrite = codes.some(c => new RegExp(`\\b${name}\\s*\\[`).test(c))
   const pointerMove = codes.some(c => new RegExp(`\\b${name}\\s*=\\s*\\b${name}\\.`).test(c))
@@ -437,9 +441,10 @@ export function useSemanticModel() {
       facts.push(`循环推进 ${loopPhase.steps.length} 步`)
     }
 
-    const returnStep = semanticSteps.value.find(s => /^return\b/.test(s.code))
-    if (returnStep && returnStep.code) {
-      facts.push(`最后 ${returnStep.code}`)
+    const returnSteps = semanticSteps.value.filter(s => /^return\b/.test(s.code))
+    const finalReturnStep = returnSteps[returnSteps.length - 1]
+    if (finalReturnStep && finalReturnStep.code) {
+      facts.push(`最后 ${finalReturnStep.code}`)
     }
 
     if (!facts.length) {
@@ -456,18 +461,34 @@ export function useSemanticModel() {
     if (!steps.length) return []
 
     // Recursion tells its own story — the waterfall shows the layers.
+    // A function is recursive only when a same-name call sits on its own
+    // ancestor chain (being merely called 3 times is delegation, not recursion).
     const events = (store.callGraph || []) as any[]
+    const callCounts = new Map<string, number>()
+    let deepest = 0
+    for (const e of events) {
+      callCounts.set(e.function, (callCounts.get(e.function) || 0) + 1)
+      deepest = Math.max(deepest, e.depth || 0)
+    }
     if (events.length) {
-      const callCounts = new Map<string, number>()
-      let deepest = 0
+      const byId = new Map<number, any>()
+      for (const e of events) byId.set(Number(e.call_id), e)
+      let recursiveFn = ''
       for (const e of events) {
-        callCounts.set(e.function, (callCounts.get(e.function) || 0) + 1)
-        deepest = Math.max(deepest, e.depth || 0)
+        let p = e.parent_call_id
+        while (p != null && byId.has(Number(p))) {
+          const parent = byId.get(Number(p))
+          if (parent && parent.function === e.function) {
+            recursiveFn = e.function
+            break
+          }
+          p = parent ? parent.parent_call_id : null
+        }
+        if (recursiveFn) break
       }
-      const recursiveFn = [...callCounts.entries()].find(([, n]) => n > 1)
       if (recursiveFn) {
         return [
-          { text: `碰到大问题先交给小一号的自己：${recursiveFn[0]} 调用了自己，最深套了 ${deepest} 层` },
+          { text: `碰到大问题先交给小一号的自己：${recursiveFn} 调用了自己，最深套了 ${deepest} 层` },
           { text: `最简单的那一层不用再拆，直接给出答案` },
           { text: `然后每一层拿着里层的答案收尾，结果一层层传回来` },
         ]
@@ -503,6 +524,17 @@ export function useSemanticModel() {
 
     const collected: { text: string; step?: number }[] = []
 
+    // 委托：循环体里调用了本轨迹中出现过的其他函数
+    const delegateMatch = (() => {
+      for (const s of body) {
+        for (const fname of callCounts.keys()) {
+          if (fname && s.code.includes(`${fname}(`)) {
+            return { fname, step: s.index }
+          }
+        }
+      }
+      return null
+    })()
     // 过滤收集：分支里往列表 append
     const appendMatch = (() => {
       for (const s of body) {
@@ -528,6 +560,21 @@ export function useSemanticModel() {
     })()
     if (accMatch && (!appendMatch || accMatch.name !== appendMatch.list)) {
       collected.push({ text: `需要的数顺手累加进 ${accMatch.name}`, step: accMatch.step })
+    }
+
+    // 计数：counts[word] = counts.get(word, 0) + 1 —— 每碰到一次加一
+    const countMatch = (() => {
+      for (const s of body) {
+        const m = s.code.match(/^(\w+)\s*\[[^\]]+\]\s*=\s*.*\+\s*1/)
+        if (m && !s.code.match(/append/)) return { name: m[1], step: s.index }
+      }
+      return null
+    })()
+    if (countMatch) {
+      collected.push({
+        text: `每碰到一次，就在 ${countMatch.name} 里给它的计数加一`,
+        step: countMatch.step,
+      })
     }
 
     // 记忆表：按下标写某个对照表变量（之后还会读它）

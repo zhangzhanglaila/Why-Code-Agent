@@ -53,17 +53,29 @@ SCRIPT_ENTRYPOINT = "__main__"
 
 
 def extract_func_name(code: str, func_name: str) -> str:
-    """Extract the top-level function name from code if not provided."""
+    """Extract the entry function from code if not provided.
+
+    Real code often defines several functions where one calls the others.
+    The interesting entry point is the one nobody else calls — when several
+    qualify (or none do, e.g. mutual recursion), take the last definition:
+    Python convention puts main at the bottom.
+    """
     if func_name:
         return func_name
     try:
         tree = ast.parse(code)
     except SyntaxError:
         return ""
-    for node in tree.body:
-        if isinstance(node, ast.FunctionDef):
-            return node.name
-    return ""
+    funcs = [node for node in tree.body if isinstance(node, ast.FunctionDef)]
+    if not funcs:
+        return ""
+    called = set()
+    for f in funcs:
+        for node in ast.walk(f):
+            if isinstance(node, ast.Call) and isinstance(node.func, ast.Name):
+                called.add(node.func.id)
+    entries = [f for f in funcs if f.name not in called]
+    return (entries or funcs)[-1].name
 
 
 def has_top_level_executable_code(code: str) -> bool:
