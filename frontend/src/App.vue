@@ -64,6 +64,16 @@ def build_and_traverse():
             result.append(item)
     sorted_result = sorted(result)
     return sum(sorted_result)`,
+
+  scores: `def analyze_scores(scores=[45, 82, 67, 93, 58]):
+    passed = []
+    total = 0
+    for s in scores:
+        if s >= 60:
+            passed.append(s)
+            total += s
+    average = total / len(passed) if passed else 0
+    return {"passed": passed, "average": average}`,
 }
 
 async function runAnalysis() {

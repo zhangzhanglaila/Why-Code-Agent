@@ -33,30 +33,38 @@ class FailureAttribution:
         findings = []
         severity = 'healthy'
 
+        # A run that ends in a return statement CANNOT contain an unterminated
+        # dead loop — it came back. Only runs that end mid-execution (timeout,
+        # kill, endless script) qualify for stall detection. Without this,
+        # the quiet wind-down steps before a normal return get flagged.
+        last_code = (steps[-1].get('code') or '').strip()
+        ended_normally = last_code.startswith('return')
+
         # 1. Detect infinite loops. A dead loop means the SAME frame spins in
         # place: consecutive steps with an unchanged variable state and no
         # nested call in between. Grouping by call frame first, then requiring
         # the repeated states to be consecutive, keeps correct recursion
         # frames (whose locals legitimately repeat between child calls) from
         # being flagged.
-        run_key = None          # (call_id, state hash) of the current run
-        run_indices: list = []
         stalled_runs: Dict[tuple, list] = {}
-        for step in steps:
-            vars_snapshot = tuple(sorted(
-                (k, str(v.get('value', '')))
-                for k, v in (step.get('vars') or {}).items()
-            ))
-            key = (step.get('call_id', 0), hash(vars_snapshot))
-            if key == run_key:
-                run_indices.append(step.get('index', 0))
-            else:
-                if len(run_indices) >= 3:
-                    stalled_runs.setdefault(run_key, run_indices)
-                run_key = key
-                run_indices = [step.get('index', 0)]
-        if len(run_indices) >= 3:
-            stalled_runs.setdefault(run_key, run_indices)
+        if not ended_normally:
+            run_key = None          # (call_id, state hash) of the current run
+            run_indices: list = []
+            for step in steps:
+                vars_snapshot = tuple(sorted(
+                    (k, str(v.get('value', '')))
+                    for k, v in (step.get('vars') or {}).items()
+                ))
+                key = (step.get('call_id', 0), hash(vars_snapshot))
+                if key == run_key:
+                    run_indices.append(step.get('index', 0))
+                else:
+                    if len(run_indices) >= 3:
+                        stalled_runs.setdefault(run_key, run_indices)
+                    run_key = key
+                    run_indices = [step.get('index', 0)]
+            if len(run_indices) >= 3:
+                stalled_runs.setdefault(run_key, run_indices)
 
         for key, indices in stalled_runs.items():
             severity = _worse(severity, 'error')

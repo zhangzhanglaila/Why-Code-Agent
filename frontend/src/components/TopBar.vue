@@ -23,6 +23,7 @@ const emit = defineEmits<{
         <button class="btn btn-secondary btn-sm" @click="emit('demo', 'factorial')">递归阶乘</button>
         <button class="btn btn-secondary btn-sm" @click="emit('demo', 'linked_list')">Linked List</button>
         <button class="btn btn-secondary btn-sm" @click="emit('demo', 'filter_sort')">Filter+Sort</button>
+        <button class="btn btn-secondary btn-sm" @click="emit('demo', 'scores')">成绩过滤</button>
       </div>
 
       <button

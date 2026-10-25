@@ -11,6 +11,7 @@ This eliminates ambiguity in loops, reassignment, and mutation.
 
 from __future__ import annotations
 import re
+from collections import Counter
 from typing import List, Dict, Any, Optional
 
 
@@ -291,20 +292,18 @@ class CausalChainEngine:
                 f'（第 {first["step"]} 步，第 {first["line"]} 行）'
             )
             middle = chain[1:-1]
-            i = 0
-            while i < len(middle):
-                j = i
-                while j < len(middle) and middle[j].get('code') == middle[i].get('code'):
-                    j += 1
-                seg = middle[i:j]
+            code_counts = Counter(l.get('code') for l in middle)
+            grouped: Dict[str, list] = {}
+            for link in middle:
+                grouped.setdefault(link.get('code'), []).append(link)
+            for code, seg in grouped.items():
                 vars_in = var_list([disp(l['var']) for l in seg])
                 if len(seg) == 1:
                     sentences.append(f'{vars_in} 更新为 {short(seg[0].get("value"))}（第 {seg[0]["step"]} 步）')
                 else:
                     sentences.append(
-                        f'重复了 {len(seg)} 次（第 {seg[0]["step"]}–{seg[-1]["step"]} 步）：更新 {vars_in}'
+                        f'更新了 {len(seg)} 次（第 {seg[0]["step"]}–{seg[-1]["step"]} 步）：{vars_in}'
                     )
-                i = j
             preds = var_list(link_preds(last))
             if preds:
                 sentences.append(f'出问题的地方：{disp(last["var"])}（来自 {preds}，第 {last["step"]} 步）')
@@ -321,21 +320,23 @@ class CausalChainEngine:
             sentences.append('起点：' + '、'.join(f'{n} = {v}' for n, v in origins) + '。')
 
             middle = [l for l in chain[1:-1] if l.get('step') != first['step']]
-            groups: List[tuple] = []
+            # Loop bodies interleave (s → passed → s → passed…), so adjacency
+            # can't group them. Group by the code line instead: a line that
+            # runs 3+ times is loop-body work and collapses into one sentence.
+            code_counts = Counter(l.get('code') for l in middle)
+            repeated_codes = {c for c, n in code_counts.items() if n >= 3}
+            repeated_vars = var_list([
+                disp(l['var']) for l in middle if l.get('code') in repeated_codes
+            ])
+            if repeated_vars:
+                sentences.append(f'循环里反复更新 {repeated_vars}。')
             for link in middle:
-                if groups and groups[-1][0] == link.get('code'):
-                    groups[-1][1].append(link)
+                if link.get('code') in repeated_codes:
+                    continue
+                if link.get('value'):
+                    sentences.append(f'{disp(link["var"])} 更新为 {short(link["value"])}。')
                 else:
-                    groups.append((link.get('code'), [link]))
-            for _, seg in groups:
-                vars_in = var_list([disp(l['var']) for l in seg])
-                if len(seg) == 1:
-                    if seg[0].get('value'):
-                        sentences.append(f'{vars_in} 更新为 {short(seg[0]["value"])}。')
-                    else:
-                        sentences.append(f'{vars_in} 被更新。')
-                else:
-                    sentences.append(f'中间 {len(seg)} 步都在重复同一件事：反复更新 {vars_in}。')
+                    sentences.append(f'{disp(link["var"])} 被更新。')
 
             preds = var_list(link_preds(last))
             if preds:
