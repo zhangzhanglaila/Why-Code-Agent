@@ -3,39 +3,72 @@
 [![Python 3.10+](https://img.shields.io/badge/python-3.10+-blue.svg)](https://www.python.org/downloads/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
 
-**秒级定位 Bug 根因。解释任意一行代码为什么存在。**
+**看懂一段代码，不用会写代码。**
+
+粘贴任意 Python 代码，系统真的把它运行一遍，然后用大白话告诉你：它做了什么、每一步发生了什么、结果是怎么来的。为不懂代码的人设计——界面上没有开发者黑话。
 
 ---
 
-## 它能做什么
+## 它是怎么帮你看懂代码的（Web 工作台）
 
-每个开发者都会问的两个问题：
+打开页面会自动运行示例，几秒内就有东西可看。整个界面只有两个页签，回答两个问题：
 
-| 问题 | 命令 | 输出 |
-|------|------|------|
-| **这个 Bug 为什么发生？** | `python main.py analyze --error auth.py:37` | 从报错行回溯到根因的因果链 |
-| **这行代码为什么存在？** | `python main.py explain --file auth.py --line 17` | 用途、依赖、删除风险 |
-| **结果为什么是 X？** | `python main.py explain-why --module mymod --func foo` | 变量血缘 + 关键路径 |
-| **逐步展示执行过程** | `python main.py timeline --module mymod --func foo` | 交互式执行时间轴 |
-| **因果图 + 时间轴联动** | `python main.py unified --module mymod --func foo` | 左图右时间轴，点击联动 |
+### 「看懂这段代码」——它做了什么，思路是什么
 
----
+- **思路卡**：从真实执行轨迹检测代码模式（过滤收集、累加、计数、记忆表、双变量推进、求最值、递归），翻成编号的白话步骤。每一步可点击，直接跳到回放里对应的那一刻
+- **一句事实结论**：如"passed 从 [] 变到 [82, 67, 93]，循环推进 6 步，最后 return {…}"
+- **三问卡**：一开始有什么 / 分几步做 / 最后得到什么
+- **每个东西是干嘛的**：把变量翻译成角色——"装最终结果的""循环计数""越滚越大的数"，附从初始到最终的值变化
+- **逐行解释**：每行代码的白话标题、用到了谁、改变了谁；没执行到的行如实标灰
+- **🔄 换个输入试试**：改一改输入重新运行，看结论和结果怎么跟着变——逻辑藏在这种对比里
 
-## 杀手级 Demo：配置 Bug
+### 「一步一步回放」——怎么一步步走到的
+
+- **自动播放**：进入即播放，代码行高亮跟随，0.25 秒到 1.2 秒每步（慢/正常/快）
+- **代码走到哪**：单份代码视图，当前行高亮、跳转标注
+- **什么东西变了**：每个变量"原来 → 变成"，值没变就如实标"没变"
+- **这一步在干嘛**：赋值/判断/循环/返回 + 白话叙述
+- **🪜 调用瀑布**：发生函数嵌套时出现——每次调用一行、逐层缩进，播放头扫过，调用返回时回传值在条末端亮出（`→ 1`、`→ 2`、`→ 6`…），层层调用、层层返回
+- **结果是怎么来的**：因果链折叠成三几句人话（"起点：a = 0、b = 1。中间 11 步都在重复同一件事：反复更新 a、b。最终结果 memo 来自 a。"）
+- **运行诊断**：死循环、递归停不下来、白写的更新——白话描述加建议；正常的运行不会被误报
+
+## 内置示例
+
+| 示例 | 展示什么 |
+|------|----------|
+| Fibonacci | 循环递推、双变量配合 |
+| 递归阶乘 | 递归 + 调用瀑布（层层调用、层层返回） |
+| Linked List | 类与对象、指针移动 |
+| Filter+Sort | 过滤收集 + 排序 |
+| 成绩过滤 | 过滤 + 累加 + 字典返回（非演示变量名，验证泛化能力） |
+
+也可以粘贴自己的代码。当前仅 **Python** 支持执行分析；需要联网、读写文件或运行很久的代码只能解释真实跑到的那部分。
+
+## 快速开始
 
 ```bash
-python main.py demo
+# Linux / macOS
+./start_frontend.sh        # 启动后端 :8000 + 前端 :5173，自动 npm install
+
+# Windows
+start_frontend.bat
 ```
 
-**场景**：登录永远失败。报错在 `auth.py:37`：
+打开 [http://localhost:5173](http://localhost:5173)。依赖：Python 3.10+（`pip install pyyaml fastapi uvicorn`）、Node.js（前端依赖脚本会自动安装）。
 
-```python
-raise RuntimeError(f"Token expired immediately! TTL={ttl}s is invalid")
+## CLI（命令行仍在）
+
+```bash
+python main.py demo            # 登录失败根因分析（见下）
+python main.py analyze --project demo/ --error demo/auth.py:37 --config demo/config.yaml
+python main.py explain-why --module demo.timeline_demo --func fibonacci
+python main.py timeline --module demo.timeline_demo --func list_traversal
+python main.py unified --module demo.timeline_demo --func list_traversal
 ```
 
-**常规调试**：看第 37 行，修 raise？错。
+### 杀手级 Demo：配置 Bug
 
-**Why-Code-Agent 输出**：
+**场景**：登录永远失败，报错在 `auth.py:37`。`python main.py demo` 的真实输出：
 
 ```
   Symptom: raise RuntimeError(f"Token expired immediately! TTL={ttl}s is invalid") — raised at auth.py:37
@@ -58,277 +91,110 @@ Root cause: config:auth.token_ttl
   auth.token_ttl = -300
 ```
 
-Bug 在 **config.yaml**，不在代码。`token_ttl: -300` 导致 Token 创建即过期。
+Bug 在 **config.yaml**，不在代码。根因判定走加权最短路径：标准库帧、空行、定义行全部过滤，配置影响边优先。
 
----
-
-## 三层架构
+## 核心机制
 
 ```
-┌─────────────────────────────────────────────┐
-│  WHY + HOW 统一视图                          │
-│  （点击时间轴步骤 → 高亮因果图节点）          │
-├──────────────────────┬──────────────────────┤
-│  WHY（因果图）        │  HOW（时间轴）        │
-│  静态分析             │  状态录制             │
-│  配置关联             │  变量 diff            │
-│  调用链               │  逐步回放             │
-├──────────────────────┴──────────────────────┤
-│  融合引擎（静态 + 动态合并）                  │
-│  LLM 推理器（结构化 JSON 输出）               │
-└─────────────────────────────────────────────┘
+┌────────────────────────────────────────────────────┐
+│  大白话界面（思路卡 / 三问卡 / 回放 / 调用瀑布）        │
+├────────────────────────────────────────────────────┤
+│  叙事层：模式检测 → 白话策略句；因果链折叠；运行诊断     │
+├────────────────────────────────────────────────────┤
+│  执行录制（sys.settrace）      静态分析（AST）          │
+│  逐帧变量快照、SSA 版本、      变量/调用/配置关联、       │
+│  调用树、参数与返回绑定        入口函数识别              │
+├────────────────────────────────────────────────────┤
+│  图融合：节点 ID 归一化后合并静态 + 动态 + 配置 + 异常    │
+└────────────────────────────────────────────────────┘
 ```
 
-**WHY 层**：AST 静态分析 → 因果图，6 种边类型（数据依赖、调用关系、配置影响、运行时路径、异常传播、控制流）。
+- **对齐是硬承诺**：变量读写归属到真实产生它的那一行（settrace 行事件先于执行，diff 回挂到上一步），且顺序跨进程确定
+- **白话生成是规则式的**：模式检测 + 模板填真实值，无 LLM 也能用；配 LLM Key 时可得到更深解读（未配置时自动离线）
 
-**HOW 层**：`sys.settrace` 逐行录制变量状态。计算 diff：什么变了、什么是新增的、什么消失了。检测变量间引用关系。
+## 工程质量
 
-**融合层**：合并静态结构与运行时行为。图同时知道"什么可能影响什么"和"什么实际影响了什么"。
-
----
-
-## 快速开始
-
-```bash
-pip install pyyaml
-
-# 运行杀手级 Demo
-python main.py demo
-
-# 解释函数为什么返回这个结果
-python main.py explain-why --module demo.timeline_demo --func fibonacci
-
-# 因果图 + 时间轴统一视图
-python main.py unified --module demo.timeline_demo --func list_traversal --project demo/
-
-# 分析你自己的代码
-python main.py analyze --project src/ --error src/auth.py:42 --config config.yaml
-```
-
----
-
-## 输出文件
-
-| 文件 | 内容 |
-|------|------|
-| `output/causal_graph.html` | 交互式因果图（点击节点、悬停查看详情） |
-| `output/execution_timeline.html` | 逐步回放，带变量状态 |
-| `output/unified_view.html` | 图 + 时间轴并排，点击联动 |
-| `output/explain_why.json` | 结构化结果解释 |
-| `output/analysis_results.json` | 根因分析数据 |
-
----
-
-## 6 种因果边
-
-| 边类型 | 颜色 | 含义 |
-|--------|------|------|
-| DATA_DEPENDENCY | 蓝色 | 变量/参数在行间流动 |
-| CALL_RELATION | 绿色 | 函数调用链 |
-| CONFIG_INFLUENCE | 橙色虚线 | 配置项 → 读取它的代码 |
-| RUNTIME_TRACE | 粉色 | 实际执行路径 |
-| THROWS | 红色虚线 | 异常传播 |
-| CONTROL_FLOW | 紫色 | 分支（if/for/while） |
-
----
+- **57 个回归测试**，含旗舰 demo 的 golden 断言：根因必须定位到 `config:auth.token_ttl`、因果链不得混入标准库帧/空行/定义行、逐行读写对齐、正常运行的回放不出现"根因/失败"字样
+- 多函数代码自动选入口函数（被谁都不调用的那个）
+- 前端 `npm run typecheck` / `npm run build` 纳入开发流程
 
 ## 目录结构
 
 ```
-core/              图抽象层（内存图，可替换 Neo4j）
-static/            静态分析（Python AST / JS 正则 / 配置关联）
-dynamic/           动态追踪（sys.settrace / 状态录制 / 异常解析）
-fusion/            图融合引擎（静态 + 动态合并、增量更新）
-reasoning/         LLM 推理（结构化 Prompt / 结果解释器）
-query/             根因查询（反向 BFS / 因果链生成）
-visualization/     可视化（因果图 / 时间轴 / 统一视图）
-demo/              演示场景（登录失败 Bug / 遍历演示）
+api/               FastAPI 路由与服务层（分析/回放/诊断）
+frontend/          Vue 3 + Vite 工作台（两个页签、回放、瀑布）
+core/              图抽象（内存图）
+static/            静态分析（Python AST / JS / 配置关联）
+dynamic/           执行录制与语义层（settrace、PDG、因果链引擎）
+fusion/            图融合（ID 归一化合并）
+reasoning/         规则式推理 + 可选 LLM 推理
+query/             根因查询（加权最短路径）
+visualization/     CLI 侧可视化输出
+demo/              登录失败 / 遍历演示场景
+tests/             回归测试（含 golden）
 ```
 
----
+## 技术栈
 
-## LLM 集成
+Python 3.10（AST、sys.settrace、FastAPI）· Vue 3 + Vite + Pinia · Monaco 编辑器 · Cytoscape · PyYAML · 可选 Anthropic/OpenAI
+
+## LLM 集成（可选）
 
 ```bash
 export ANTHROPIC_API_KEY=sk-...   # Claude
 export OPENAI_API_KEY=sk-...      # GPT-4
 ```
 
-未设置 API Key 时使用内置规则推理（直接从因果图生成结论），可正常运行 Demo。
-
----
-
-## 技术栈
-
-- Python 3.10+ / AST / sys.settrace
-- Pyvis（图可视化）
-- Anthropic Claude / OpenAI GPT（结构化推理）
-- PyYAML（配置解析）
-
----
+不设 Key 完全可用：根因结论、思路卡、叙述全部由内置规则从真实执行数据生成。
 
 ---
 
 # English
 
-**Find the root cause of any bug in seconds. Explain why any line of code exists.**
+**Understand a piece of code without writing code.**
 
----
+Paste any Python snippet; the system actually runs it and explains in plain language what it does, step by step, and how the result comes about. Built for non-programmers — no developer jargon on screen.
 
-## What It Does
+## How it helps (web workbench)
 
-Two questions every developer asks:
+Opening the page auto-runs a demo. Two tabs, two questions:
 
-| Question | Command | Output |
-|----------|---------|--------|
-| **Why did this bug happen?** | `python main.py analyze --error auth.py:37` | Root cause chain from error to config |
-| **Why does this line exist?** | `python main.py explain --file auth.py --line 17` | Purpose, dependencies, removal risk |
-| **Why is the result X?** | `python main.py explain-why --module mymod --func foo` | Variable lineage + critical path |
-| **Show me step by step** | `python main.py timeline --module mymod --func foo` | Interactive execution timeline |
-| **Both at once** | `python main.py unified --module mymod --func foo` | Graph + timeline in one page |
+**"Understand this code"** — what it does and the idea behind it:
 
----
+- **Strategy card**: patterns detected from the real trace (filter-and-collect, accumulation, counting, memo table, paired advance, best-so-far, recursion) rendered as numbered plain-language steps; click a step to jump to that replay moment
+- One factual storyline sentence, three question cards (inputs / phases / output), variable roles in plain words, line-by-line explanations
+- **Try different inputs**: edit the arguments and re-run — the storyline and result follow, and the logic shows up in the comparison
 
-## Killer Demo: Config Bug
+**"Step-by-step replay"** — how it got there:
+
+- Auto-playing replay with line highlight, value diffs (原来 → 变成), plain narration per step
+- **Call waterfall** for nested calls: one row per call, indented by depth; on return, the value lights up at the bar's end — calls stack down, results bubble back up
+- The causal chain collapsed into two or three plain sentences; **runtime diagnostics** (stalled loop, runaway recursion, dead writes) without false positives on healthy runs
+
+## Quick start
+
+```bash
+./start_frontend.sh    # backend :8000 + frontend :5173
+```
+
+Open [http://localhost:5173](http://localhost:5173). Python 3.10+ and Node.js required.
+
+## CLI
 
 ```bash
 python main.py demo
 ```
 
-**Scenario**: Login always fails. The error is at `auth.py:37`:
+The login-failure demo traces the error to a config bug, not the raise site — output as shown in the Chinese section above. Root cause = weighted best path: stdlib frames, blank lines and definitions are filtered out; config-influence edges win.
 
-```python
-raise RuntimeError(f"Token expired immediately! TTL={ttl}s is invalid")
-```
+## How it works
 
-**Naive debugging**: The error is on line 37. Fix the raise? No.
+Static AST analysis + runtime recording (sys.settrace: per-frame variable snapshots, SSA versions, call tree, parameter/return bindings) fused into one graph (node IDs normalized), then narrated by rule-based templates — offline by default, optional LLM for deeper reads.
 
-**Why-Code-Agent output**:
+## Quality
 
-```
-  Symptom: raise RuntimeError(f"Token expired immediately! TTL={ttl}s is invalid") — raised at auth.py:37
-  Direct cause: return is_valid
-  Root cause: Configuration value config:auth.token_ttl — the bug is in configuration, not in code
-  Confidence: 0.8
+57 regression tests including golden assertions for the flagship demo (root cause must land on the config node; no stdlib frames, blank lines or definitions in the chain; line-level read/write alignment; healthy runs never use failure wording).
 
-=== Causal Chain (error → root cause) ===
+## Tech
 
-   auth.py:37: raise RuntimeError(f"Token expired immediately! TTL={ttl}s is invalid")
-     token.py:22: return is_valid [RUNTIME_TRACE]
-       token.py:21: is_valid = current_time < expires_at    # Always False when ttl is negative [RUNTIME_TRACE]
-         token.py:20: expires_at = token_data.get("expires_at", 0) [DATA_DEPENDENCY]
-           token.py:8: token_data = { [DATA_DEPENDENCY]
-             auth.py:33: token = create_token(username, ttl) [RUNTIME_TRACE]
-               auth.py:22: ttl = config["auth"]["token_ttl"]       # reads negative TTL from config [DATA_DEPENDENCY]
-              🎯 config:auth.token_ttl: auth.token_ttl = -300 [CONFIG_INFLUENCE]
-
-Root cause: config:auth.token_ttl
-  auth.token_ttl = -300
-```
-
-The bug is in **config.yaml**, not in the code. `token_ttl: -300` creates tokens that are already expired.
-
----
-
-## The Three Layers
-
-```
-┌─────────────────────────────────────────────┐
-│  WHY + HOW Unified View                     │
-│  (click timeline step → highlight graph)    │
-├──────────────────────┬──────────────────────┤
-│  WHY (Causal Graph)  │  HOW (Timeline)      │
-│  Static analysis     │  State recording     │
-│  Config linking      │  Variable diffs      │
-│  Call chains         │  Step-by-step replay │
-├──────────────────────┴──────────────────────┤
-│  Fusion Engine (merge static + dynamic)     │
-│  LLM Reasoner (structured JSON output)      │
-└─────────────────────────────────────────────┘
-```
-
-**WHY layer**: Static AST analysis → causal graph with 6 edge types (data dependency, call relation, config influence, runtime trace, throws, control flow).
-
-**HOW layer**: `sys.settrace` records every variable at every line. Computes diffs: what changed, what's new, what's gone. Detects references between variables.
-
-**Fusion**: Merge static structure with runtime behavior. The graph knows both "what could affect what" and "what actually affected what."
-
----
-
-## Quick Start
-
-```bash
-pip install pyyaml
-
-# Run the killer demo
-python main.py demo
-
-# Explain why a function returns its result
-python main.py explain-why --module demo.timeline_demo --func fibonacci
-
-# Unified graph + timeline view
-python main.py unified --module demo.timeline_demo --func list_traversal --project demo/
-
-# Analyze your own code
-python main.py analyze --project src/ --error src/auth.py:42 --config config.yaml
-```
-
----
-
-## Output Files
-
-| File | What |
-|------|------|
-| `output/causal_graph.html` | Interactive graph (click nodes, hover for details) |
-| `output/execution_timeline.html` | Step-by-step replay with variable states |
-| `output/unified_view.html` | Graph + timeline side by side, cross-linked |
-| `output/explain_why.json` | Structured result explanation |
-| `output/analysis_results.json` | Root cause analysis data |
-
----
-
-## Edge Types
-
-| Edge | Color | Meaning |
-|------|-------|---------|
-| DATA_DEPENDENCY | Blue | Variable flows between lines |
-| CALL_RELATION | Green | Function call chain |
-| CONFIG_INFLUENCE | Orange dashed | Config value → code that reads it |
-| RUNTIME_TRACE | Pink | Actual execution path |
-| THROWS | Red dashed | Exception propagation |
-| CONTROL_FLOW | Purple | Branching (if/for/while) |
-
----
-
-## Architecture
-
-```
-core/              Graph abstraction (in-memory, Neo4j-pluggable)
-static/            Static analysis (Python AST / JS regex / config linking)
-dynamic/           Runtime tracing (sys.settrace / state recorder / exception parser)
-fusion/            Graph merging (static + dynamic, incremental update)
-reasoning/         LLM reasoning (structured prompts / result explainer)
-query/             Root cause queries (reverse BFS / chain generation)
-visualization/     Interactive output (graph / timeline / unified view)
-demo/              Demo scenarios (login failure bug / traversal demos)
-```
-
----
-
-## LLM Integration
-
-```bash
-export ANTHROPIC_API_KEY=sk-...   # Claude
-export OPENAI_API_KEY=sk-...      # GPT-4
-```
-
-Without API key: a built-in rule-based reasoner derives the analysis straight from the causal graph — the demo runs fully offline.
-
----
-
-## Tech Stack
-
-- Python 3.10+ / AST / sys.settrace
-- Pyvis (graph visualization)
-- Anthropic Claude / OpenAI GPT (structured reasoning)
-- PyYAML (config parsing)
+Python 3.10 (AST, sys.settrace, FastAPI) · Vue 3 + Vite + Pinia · Monaco · Cytoscape · PyYAML · optional Anthropic/OpenAI
