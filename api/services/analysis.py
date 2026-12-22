@@ -267,6 +267,11 @@ def build_steps_data(timeline: ExecutionTimeline) -> list:
             "return_value": step.return_value,
             "attr_changes": step.attr_changes,
             "raised_error": step.raised_error,
+            "line_runs": step.line_runs,
+            "before_vars": {
+                name: {"value": snap.value_repr, "type": snap.value_type}
+                for name, snap in (step.before_variables or {}).items()
+            },
         })
     return steps_data
 
@@ -571,6 +576,8 @@ def _apply_narration(code: str, steps_data: list) -> list:
                 return_value=sd.get("return_value"),
                 attr_changes=sd.get("attr_changes"),
                 raised_error=sd.get("raised_error"),
+                line_runs=sd.get("line_runs"),
+                before_vars=sd.get("before_vars"),
             )
             sd["event_type"] = event.event_type
             sd["narration"] = event.narration

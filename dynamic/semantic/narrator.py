@@ -721,6 +721,17 @@ class SemanticNarrator:
         self._registry = RuleRegistry()
         self._parse()
 
+    # The expression helpers live on SemanticRule; reuse them on the narrator
+    # so it can format source snippets exactly like the rules do.
+    _expr_to_str = SemanticRule._expr_to_str
+    _get_name = SemanticRule._get_name
+    _var_val = SemanticRule._var_val
+    _namespace = SemanticRule._namespace
+    _eval = SemanticRule._eval
+    _call_name = SemanticRule._call_name
+    _comp_to_str = SemanticRule._comp_to_str
+    _verdict = ConditionRule._verdict
+
     def _parse(self):
         try:
             tree = ast.parse(self.code)
@@ -737,7 +748,9 @@ class SemanticNarrator:
                      step_index: int = 0, call_id: int = 0,
                      return_value: Optional[str] = None,
                      attr_changes: Optional[List[dict]] = None,
-                     raised_error: Optional[dict] = None) -> ExecutionEvent:
+                     raised_error: Optional[dict] = None,
+                     line_runs: Optional[List[dict]] = None,
+                     before_vars: Optional[Dict[str, Any]] = None) -> ExecutionEvent:
         """Analyze a single execution step and return unified IR."""
         code = (code_line or '').strip()
         depth_delta = depth - prev_depth
@@ -790,10 +803,161 @@ class SemanticNarrator:
                         else:
                             event.narration = f'{ch["path"]} 从 {ch["old"]} 变成 {ch["new"]}'
                         break
+        # One-line compound statements keep their inline body on the same
+        # source line as the header. The header rule alone would say "循环条件
+        # → 假" (the value at exit) and hide that the body ran and what it did.
+        if line_runs or isinstance(stmt, (ast.If, ast.While, ast.For)):
+            inline = self._narrate_inline(code, stmt, vars_snapshot, before_vars,
+                                          line_runs, return_value)
+            if inline:
+                event.narration = inline
         event.step = step_index
         event.depth = depth
         event.call_id = call_id
         return event
+
+    def _narrate_inline(self, code: str, stmt: ast.AST,
+                        vars_snapshot: Dict[str, Any],
+                        before_vars: Optional[Dict[str, Any]],
+                        line_runs: Optional[List[dict]],
+                        return_value: Optional[str]) -> Optional[str]:
+        """Narration for a line that is more than a bare header.
+
+        Returns None for ordinary multi-line headers (`for x in xs:`), which
+        keep the rule's own narration.
+        """
+        if isinstance(stmt, (ast.If, ast.While, ast.For)):
+            if not getattr(stmt, "body", None):
+                return None
+            body = stmt.body[0]
+            # A bare header (`if x > 3:` / `while i < n:` / `for x in xs:`) has
+            # an Empty/Pass placeholder body from _parse_stmt.
+            if isinstance(body, ast.Pass):
+                return None
+            inline_body_code = code.split(":", 1)[1].strip() if ":" in code else ""
+            if not inline_body_code:
+                return None
+        else:
+            inline_body_code = ""
+
+        # A return on the same line: say what was returned, not just the test.
+        if return_value is not None and isinstance(stmt, (ast.If, ast.While, ast.For)):
+            if code.startswith("else"):
+                return f'否则，直接返回 {return_value}'
+            cond = self._verdict_or_cond(stmt, vars_snapshot)
+            return f'{cond}，于是直接返回 {return_value}'
+
+        # `while True: break` — the body runs once and exits through break
+        # (a no-op change, so it has no line_runs and no net delta).
+        if isinstance(stmt, ast.While) and isinstance(stmt.body[0], ast.Break):
+            return '循环只走了第一遍就跳出了'
+
+        # Loop whose body ran: show how many passes and what moved.
+        if isinstance(stmt, (ast.For, ast.While)):
+            target = None
+            if isinstance(stmt, ast.For):
+                names = self._target_names(stmt.target)
+                target = names[0] if names else None
+                header = f'循环 {self._get_name(stmt.target)} 依次取自 {self._expr_to_str(stmt.iter)}'
+                passes = len(line_runs or [])
+            else:
+                header = f'循环条件 {self._expr_to_str(stmt.test)}'
+                net_delta = self._net_changed(before_vars, vars_snapshot, exclude=())
+                # A while loop re-checks after its body; the pass after the
+                # last same-line event shows up only in the step's net diff.
+                passes = len(line_runs or []) + (1 if net_delta else 0)
+            if passes == 0:
+                return f'{header}：一次都没执行'
+            changed = self._changed_names(line_runs or [], target)
+            if not changed:
+                changed = [k for k in self._net_changed(before_vars, vars_snapshot, exclude=())
+                           if k != target]
+            parts = [f'{header}，这一行里的 {inline_body_code} 执行了 {passes} 次']
+            if changed:
+                name = changed[0]
+                old = self._var_val(before_vars or {}, name)
+                if old == '?':
+                    old = self._first_run_after(line_runs or [], name)
+                final = self._var_val(vars_snapshot, name)
+                end = f'{name} 从 {old} 变成 {final}' if old not in (None, '?') else f'{name} = {final}'
+                parts.append(end)
+            return '；'.join(parts)
+
+        # if whose inline body ran: say what the body did.
+        if isinstance(stmt, ast.If):
+            if code.startswith("else"):
+                # `else: x = 1` — the condition is the implicit "everything
+                # above was false".
+                if isinstance(stmt.body[0], ast.Assign) and before_vars:
+                    target = stmt.body[0].targets[0]
+                    if isinstance(target, ast.Name):
+                        old = self._var_val(before_vars, target.id)
+                        new = self._var_val(vars_snapshot, target.id)
+                        if old != '?' and new != '?' and old != new:
+                            return f'否则 → {target.id} 从 {old} 变成 {new}'
+                return f'否则 → 执行 {inline_body_code}'
+            cond = self._verdict_or_cond(stmt, vars_snapshot)
+            verdict = self._verdict(stmt.test, vars_snapshot)
+            if verdict == '真':
+                # Compare before vs after for a plain assignment in the body.
+                if isinstance(stmt.body[0], ast.Assign) and before_vars:
+                    target = stmt.body[0].targets[0]
+                    if isinstance(target, ast.Name):
+                        old = self._var_val(before_vars, target.id)
+                        new = self._var_val(vars_snapshot, target.id)
+                        if old != '?' and new != '?' and old != new:
+                            return f'{cond} 成立 → {target.id} 从 {old} 变成 {new}'
+                return f'{cond} 成立 → 执行 {inline_body_code}'
+            if verdict == '假':
+                return f'{cond} 不成立，这一行的 {inline_body_code} 没执行'
+            return f'{cond} → {inline_body_code}'
+        return None
+
+    def _net_changed(self, before_vars: Optional[Dict[str, Any]],
+                     vars_snapshot: Dict[str, Any], exclude: tuple = ()) -> List[str]:
+        before = before_vars or {}
+        out: List[str] = []
+        for name, now in vars_snapshot.items():
+            if name in exclude:
+                continue
+            old = before.get(name)
+            old_val = old.get('value') if isinstance(old, dict) else old
+            now_val = now.get('value') if isinstance(now, dict) else now
+            if old_val != now_val:
+                out.append(name)
+        return out
+
+    def _verdict_or_cond(self, stmt: ast.AST, vars_: Dict[str, Any]) -> str:
+        if isinstance(stmt, (ast.If, ast.While)):
+            cond = self._expr_to_str(stmt.test)
+            verdict = self._verdict(stmt.test, vars_)
+            return f'{cond}（{verdict}）' if verdict else cond
+        return ''
+
+    @staticmethod
+    def _target_names(node: ast.AST) -> List[str]:
+        if isinstance(node, ast.Name):
+            return [node.id]
+        if isinstance(node, (ast.Tuple, ast.List)):
+            out: List[str] = []
+            for e in node.elts:
+                out.extend(SemanticNarrator._target_names(e))
+            return out
+        return []
+
+    def _changed_names(self, line_runs: List[dict], target: Optional[str]) -> List[str]:
+        changed: List[str] = []
+        for run in line_runs:
+            for name in run.get("changed", []):
+                if name != target and name not in changed:
+                    changed.append(name)
+        return changed
+
+    def _first_run_after(self, line_runs: List[dict], var: str) -> Optional[str]:
+        for run in line_runs:
+            if var in (run.get("after") or {}):
+                return run["after"][var]
+        return None
 
     @staticmethod
     def _find_target_var(code: str) -> Optional[str]:
@@ -831,9 +995,22 @@ class SemanticNarrator:
             # cannot parse alone, and `try:` / `except ...:` body lines should
             # not turn the whole step into an unknown.
             stripped = code.strip()
+            # `elif cond: body` / `else: body` — rewrite to a parsable inline
+            # `if`, keeping the inline body so the narrator can describe it.
             if stripped.startswith('elif '):
+                rest = stripped[len('elif '):]
                 try:
-                    return ast.parse('if ' + stripped[len('elif '):] + '\n    pass').body[0]
+                    return ast.parse('if ' + rest + '\n    pass').body[0]
+                except SyntaxError:
+                    pass
+                try:
+                    return ast.parse('if ' + rest).body[0]
+                except SyntaxError:
+                    pass
+            if stripped.startswith('else:') and stripped[len('else:'):].strip():
+                try:
+                    node = ast.parse('if True: ' + stripped[len('else:'):].strip()).body[0]
+                    return node
                 except SyntaxError:
                     pass
             if stripped.startswith('try'):

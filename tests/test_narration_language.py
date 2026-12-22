@@ -169,6 +169,90 @@ class TestMethodAndLoopNarration:
             assert "seen" in s["narration"] and "{" in s["narration"]
 
 
+class TestOneLineStatements:
+    def test_inline_if_return_says_it_returned(self):
+        code = "def test(x=5):\n    if x > 3: return \"big\"\n    return \"small\"\n"
+        r = _steps(code, "test")
+        first = r["timeline"][0]
+        assert first["code"].strip() == 'if x > 3: return "big"'
+        assert "big" in first["narration"]
+        assert "返回" in first["narration"]
+
+    def test_inline_if_not_taken_says_body_did_not_run(self):
+        code = "def test(x=1):\n    if x > 3: return \"big\"\n    return \"small\"\n"
+        r = _steps(code, "test")
+        first = r["timeline"][0]
+        assert "big" not in first["narration"] or "没执行" in first["narration"]
+        assert "没执行" in first["narration"]
+        assert r["timeline"][-1]["narration"] == "返回 'small'"
+
+    def test_inline_while_reports_passes_and_final_value(self):
+        code = "def loop(n=3):\n    i = 0\n    while i < n: i += 1\n    return i\n"
+        r = _steps(code, "loop")
+        step = [s for s in r["timeline"] if s["code"].strip().startswith("while ")][0]
+        assert "3 次" in step["narration"]
+        assert "从 0 变成 3" in step["narration"]
+        assert step["changed"] == ["i"]
+        assert step["vars"]["i"]["value"] == "3"
+
+    def test_inline_while_zero_iterations(self):
+        code = "def loop(n=0):\n    i = 3\n    while i < n: i += 1\n    return i\n"
+        r = _steps(code, "loop")
+        step = [s for s in r["timeline"] if s["code"].strip().startswith("while ")][0]
+        assert "一次都没执行" in step["narration"]
+        assert step["changed"] == []
+
+    def test_inline_for_accumulates(self):
+        code = "def loop2(n=3):\n    s = 0\n    for i in range(n): s += i\n    return s\n"
+        r = _steps(code, "loop2")
+        step = [s for s in r["timeline"] if s["code"].strip().startswith("for ")][0]
+        assert "3 次" in step["narration"]
+        assert "从 0 变成 3" in step["narration"]
+        assert step["changed"] == ["s"]
+        assert step["new_vars"] == ["i"]
+        assert step["vars"]["s"]["value"] == "3"
+
+    def test_inline_for_zero_iterations(self):
+        code = "def loop2(n=0):\n    s = 0\n    for i in range(n): s += i\n    return s\n"
+        r = _steps(code, "loop2")
+        step = [s for s in r["timeline"] if s["code"].strip().startswith("for ")][0]
+        assert "一次都没执行" in step["narration"]
+
+    def test_inline_if_assignment_shows_before_after(self):
+        code = "def f(x=5):\n    result = 0\n    if x > 3: result = 10\n    return result\n"
+        r = _steps(code, "f")
+        step = [s for s in r["timeline"] if s["code"].strip().startswith("if ")][0]
+        assert "从 0 变成 10" in step["narration"]
+        assert step["changed"] == ["result"]
+
+    def test_inline_if_assignment_false(self):
+        code = "def f(x=1):\n    result = 0\n    if x > 3: result = 10\n    return result\n"
+        r = _steps(code, "f")
+        step = [s for s in r["timeline"] if s["code"].strip().startswith("if ")][0]
+        assert "没执行" in step["narration"]
+        assert step["changed"] == []
+
+    def test_inline_elif_return(self):
+        code = (
+            "def grade(score=75):\n"
+            "    if score >= 90:\n"
+            "        return \"A\"\n"
+            "    elif score >= 60: return \"pass\"\n"
+            "    else: return \"fail\"\n"
+        )
+        r = _steps(code, "grade")
+        step = [s for s in r["timeline"] if s["code"].strip().startswith("elif")][0]
+        assert step["event_type"] != "unknown"
+        assert "pass" in step["narration"] and "返回" in step["narration"]
+
+    def test_inline_else_return(self):
+        code = "def g(x=1):\n    if x > 3: return \"big\"\n    else: return \"small\"\n"
+        r = _steps(code, "g")
+        step = [s for s in r["timeline"] if s["code"].strip().startswith("else")][0]
+        assert "small" in step["narration"] and "返回" in step["narration"]
+        assert "True" not in step["narration"]
+
+
 class TestNoRegressions:
     def test_factorial_still_readable(self):
         code = "def factorial(n=5):\n    if n <= 1:\n        return 1\n    return n * factorial(n - 1)\n"

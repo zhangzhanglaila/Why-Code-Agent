@@ -9,11 +9,13 @@ Output: a timeline of (line, locals_snapshot, diff_from_previous, depth, call_id
 from __future__ import annotations
 import ast
 import copy
+import ctypes
 import inspect
 import linecache
 import sys
 import os
 import json
+import threading
 import time
 from dataclasses import dataclass, field
 from typing import Any, Callable, Dict, List, Optional, Set, Tuple
@@ -69,6 +71,11 @@ class ExecutionStep:
     attr_changes: List[dict] = field(default_factory=list)
     # Error raised while this line ran (caught or not): {type, message}.
     raised_error: Optional[dict] = None
+    # For one-line compound statements (`while i < n: i += 1`,
+    # `for i in range(n): s += i`) that fire several line events on the same
+    # source line: one entry per follow-up pass, each
+    # {changed: [var], after: {var: repr}}.
+    line_runs: List[dict] = field(default_factory=list)
 
     @property
     def state_after(self) -> Dict[str, VariableSnapshot]:
@@ -405,6 +412,9 @@ def _object_attrs(val: Any, max_attrs: int = 12, max_len: int = 60) -> Optional[
 # implementation detail — they run on the same source line as the outer
 # statement and would otherwise add duplicate steps with `.0` locals.
 _SYNTHETIC_FRAMES = frozenset({"<listcomp>", "<dictcomp>", "<setcomp>", "<genexpr>"})
+
+# Cap on per-pass records kept for a folded one-line loop step.
+_MAX_LINE_RUNS = 20
 
 
 def _container_keys(val: Any) -> Optional[list]:
@@ -843,6 +853,29 @@ class StateRecorder:
         if self._call_stack:
             self._call_stack.pop()
 
+    @staticmethod
+    def _fold_same_line_pass(step: ExecutionStep,
+                             pre: Dict[str, VariableSnapshot],
+                             now: Dict[str, VariableSnapshot]) -> None:
+        """Append what one same-line pass changed (relative to `pre`)."""
+        run_changed: List[str] = []
+        for name, snap in now.items():
+            old = pre.get(name)
+            if old is None:
+                run_changed.append(name)
+            elif (old.value_repr != snap.value_repr
+                  or old.memory_id != snap.memory_id
+                  or old.attrs != snap.attrs):
+                run_changed.append(name)
+        for name in pre:
+            if name not in now:
+                run_changed.append(name)
+        if run_changed and len(step.line_runs) < _MAX_LINE_RUNS:
+            step.line_runs.append({
+                "changed": run_changed,
+                "after": {k: now[k].value_repr for k in run_changed if k in now},
+            })
+
     def _record_state(self, frame, file_path: str) -> None:
         line_no = frame.f_lineno
         func_name = frame.f_code.co_name
@@ -911,9 +944,18 @@ class StateRecorder:
             prev = self._steps[-1]
             if (prev.line_number == line_no and prev.depth == self._depth
                     and prev.function_name == func_name and prev.call_id == current_call_id):
-                self._frame_prev_locals[current_call_id] = current_snapshots
+                # One-line compound statements (`while i < n: i += 1`,
+                # `for i in range(n): s += i`, `if x > 3: return "big"`) fire
+                # one line event per pass on the same source line. Fold them
+                # into the first step, but remember each pass so the step can
+                # say what the inline body did. `_frame_prev_locals` stays at
+                # the pre-line state: the next event on another line diffs
+                # against it and attaches the line's whole net effect.
+                prev_obs = self._frame_prev_locals.get(current_call_id) or {}
+                self._fold_same_line_pass(prev, prev_obs, current_snapshots)
                 # The line just finished (e.g. a return event re-fires the
-                # return line) — record its post-execution state.
+                # return line, or the inline loop body ran a pass) — record
+                # its post-execution state.
                 prev.after_variables = current_snapshots
                 return
 
@@ -1246,7 +1288,6 @@ class _WallClockTimeout(BaseException):
 def _inject_async_exception(thread_id: int, exc_type: type) -> None:
     """Schedule `exc_type` to be raised in `thread_id` (best effort)."""
     try:
-        import ctypes
         ctypes.pythonapi.PyThreadState_SetAsyncExc(
             ctypes.c_ulong(thread_id), ctypes.py_object(exc_type),
         )
@@ -1260,8 +1301,6 @@ def _start_watchdog(thread_id: int, delay: float, fired: Callable[[], bool]):
     `fired()` is checked first so a call that finished in time is never
     touched. Returns the Timer so the caller can cancel it.
     """
-    import threading
-
     def _fire():
         if not fired():
             _inject_async_exception(thread_id, _WallClockTimeout)
@@ -1299,7 +1338,6 @@ def record_function(
     exc = None
     limit_hit = False
     done = [False]
-    import threading
     thread_id = threading.get_ident()
     timer = None
     if time_limit:
@@ -1322,7 +1360,6 @@ def record_function(
         # cannot leak into the caller's next bytecode.
         if time_limit:
             try:
-                import ctypes
                 ctypes.pythonapi.PyThreadState_SetAsyncExc(ctypes.c_ulong(thread_id), None)
             except Exception:
                 pass
