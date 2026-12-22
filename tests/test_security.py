@@ -43,3 +43,29 @@ class TestLocalOnlyExposure:
                 text = f.read()
             assert "127.0.0.1" in text, name
             assert "0.0.0.0" not in text, name
+
+
+class TestSingleServerSpa:
+    """When `frontend/dist` has been built, the same FastAPI process serves
+    the page and the API (the Docker image / online demo layout)."""
+
+    def _dist_built(self):
+        import os
+        root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        return os.path.isfile(os.path.join(root, "frontend", "dist", "index.html"))
+
+    def test_root_serves_index_and_api_404_stays_json(self):
+        import pytest
+        if not self._dist_built():
+            pytest.skip("frontend/dist not built")
+        from fastapi.testclient import TestClient
+        from api.server import app
+        client = TestClient(app)
+        r = client.get("/")
+        assert r.status_code == 200
+        assert "text/html" in r.headers.get("content-type", "")
+        r = client.get("/api/definitely-not-a-route")
+        assert r.status_code == 404
+        assert "application/json" in r.headers.get("content-type", "")
+        r = client.get("/api/health")
+        assert r.status_code == 200 and r.json()["status"] == "ok"

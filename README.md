@@ -75,6 +75,14 @@ start_frontend.bat
 
 打开 [http://localhost:5173](http://localhost:5173)。依赖：Python 3.10+（`pip install pyyaml fastapi uvicorn`）、Node.js（前端依赖脚本会自动安装）。
 
+### Docker（单容器 / 在线部署）
+
+```bash
+docker compose up --build      # 或：docker build -t why-code-agent . && docker run -p 8000:8000 why-code-agent
+```
+
+打开 [http://localhost:8000](http://localhost:8000)。镜像分两阶段：先用 Node 构建前端，再由 FastAPI 同时提供页面和 `/api`（`frontend/dist` 存在时自动挂载，无需额外的反向代理）。部署到 Render / Fly.io / HuggingFace Spaces 这类平台时，平台会通过 `PORT` 环境变量指定端口，镜像的启动命令已经读取它。
+
 > ⚠️ **安全提示**：这个工具会**真的在本机执行你粘贴的代码**（为了逐行录制变量变化）。它只监听 `127.0.0.1`，默认只允许本地前端访问（跨域来源白名单在 `api/server.py`，可用环境变量 `WCA_CORS_ORIGINS` 覆盖），但**不是安全沙箱**——只运行你信任的代码，不要把它直接暴露到公网。`/api/run` 使用受限子进程，限制仍然有限。
 
 ## CLI（命令行仍在）
@@ -140,7 +148,7 @@ Bug 在 **config.yaml**，不在代码。根因判定走加权最短路径：标
 
 ## 工程质量
 
-- **145 个回归测试**（`python -m pytest -q`），覆盖：
+- **160+ 个回归测试**（`python -m pytest -q`），覆盖：
   - 旗舰 demo 的 golden 断言：根因必须定位到 `config:auth.token_ttl`、因果链不得混入标准库帧/空行/定义行、逐行读写对齐、正常运行的回放不出现"根因/失败"字样
   - 叙述语言：异常、属性变化、推导式、方法接收者、嵌套解包、单行复合语句（单行 if/else、单行 while/for 的执行遍数与最终值）
   - 失控保护：普通死循环、单行紧凑死循环（`while True: pass`）都能在时限内停下，且看门狗不泄漏到后续调用
@@ -222,6 +230,14 @@ Opening the page auto-runs a demo. Two tabs, two questions:
 ```
 
 Open [http://localhost:5173](http://localhost:5173). Python 3.10+ and Node.js required.
+
+### Docker (single container / online deploy)
+
+```bash
+docker compose up --build      # or: docker build -t why-code-agent . && docker run -p 8000:8000 why-code-agent
+```
+
+Open [http://localhost:8000](http://localhost:8000). The image builds the frontend with Node in stage one; FastAPI then serves both the page and `/api` from one process (it mounts `frontend/dist` automatically when present, so no reverse proxy is needed). Hosts like Render / Fly.io / HuggingFace Spaces set a `PORT` env var; the container command honours it.
 
 ## CLI
 

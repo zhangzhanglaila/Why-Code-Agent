@@ -96,3 +96,35 @@ app.include_router(optimize_router)
 app.include_router(github_router)
 app.include_router(agent_router)
 app.include_router(metrics_router)
+
+
+# ── Built frontend (single-container / online demo) ──────────────
+# When `frontend/dist` exists (Docker image, `npm run build`), serve the SPA
+# from this same server so one process serves both the page and the API.
+# In dev (`npm run dev`) the folder is absent and Vite proxies /api here.
+_FRONTEND_DIST = os.path.join(PROJECT_ROOT, "frontend", "dist")
+if os.path.isfile(os.path.join(_FRONTEND_DIST, "index.html")):
+    from fastapi.responses import FileResponse
+
+    app.mount(
+        "/assets",
+        StaticFiles(directory=os.path.join(_FRONTEND_DIST, "assets")),
+        name="assets",
+    )
+
+    @app.get("/{full_path:path}", include_in_schema=False)
+    def serve_spa(full_path: str):
+        """Static files from dist when they exist, otherwise index.html for
+        client-side routes. Unknown /api paths still 404 as JSON."""
+        if full_path.startswith("api/"):
+            from fastapi import HTTPException
+
+            raise HTTPException(status_code=404, detail="Not Found")
+        candidate = os.path.normpath(os.path.join(_FRONTEND_DIST, full_path))
+        if (
+            full_path
+            and candidate.startswith(os.path.normpath(_FRONTEND_DIST) + os.sep)
+            and os.path.isfile(candidate)
+        ):
+            return FileResponse(candidate)
+        return FileResponse(os.path.join(_FRONTEND_DIST, "index.html"))

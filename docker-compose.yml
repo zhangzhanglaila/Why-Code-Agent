@@ -1,0 +1,11 @@
+services:
+  why-code-agent:
+    build: .
+    image: why-code-agent:latest
+    ports:
+      - "8000:8000"
+    environment:
+      # Same-origin in the browser (the page and /api come from one server),
+      # so CORS only matters if you front this with another origin.
+      WCA_CORS_ORIGINS: ""
+    restart: unless-stopped
