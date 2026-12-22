@@ -6,6 +6,13 @@ frontend/dist/
 __pycache__/
 *.pyc
 *.pyo
+.pytest_cache/
+
+# 运行产物（分析结果、生成的 HTML 等）
+output/
+
+# 本地个人配置
+.claude/settings.local.json
 
 # 系统垃圾
 .DS_Store
