@@ -370,6 +370,12 @@ def _build_insight_from_timeline(
         result_field = None
     else:
         result_field = {"value": repr(result), "type": type(result).__name__}
+
+    # The full steps_data (with SSA versions, memory ids, alias groups…) stays
+    # in the server-side cache for follow-up queries; the browser only gets
+    # what the two tabs actually render. A 2000-step runaway loop would
+    # otherwise ship ~3.7 MB of JSON (and it was sent twice: `timeline`
+    # and `steps` were the same list).
     response = {
         "success": True,
         "session_id": session_id,
@@ -390,8 +396,7 @@ def _build_insight_from_timeline(
         "insight": insight,
         "explanation": explanation,
         "result": result_field,
-        "timeline": steps_data,
-        "steps": steps_data,
+        "timeline": _slim_steps_for_response(steps_data),
         "total_steps": len(steps_data),
         "causal_chain": ctx["causal_chain"],
         "root_causes": ctx["root_causes"],
@@ -407,6 +412,34 @@ def _build_insight_from_timeline(
     }
     response.update(status)
     return response
+
+
+# Fields the browser renders or uses to replay. Everything else in a step
+# (SSA versions, memory ids, alias groups, container deltas, raw AST
+# read/write lists, indentation, block ids) is server-side bookkeeping.
+_RESPONSE_STEP_KEYS = (
+    "index", "file", "line", "code", "func", "changed", "new_vars", "removed",
+    "depth", "call_id", "ast_reads", "block_id",
+    "event_type", "narration", "semantic_tags", "visual_priority", "pointer_move",
+)
+
+
+def _slim_steps_for_response(steps_data: list) -> list:
+    """Drop bookkeeping fields the UI never reads from each step payload."""
+    slim: list = []
+    for sd in steps_data:
+        item = {k: sd[k] for k in _RESPONSE_STEP_KEYS if k in sd}
+        item["vars"] = {
+            name: {
+                "value": snap.get("value"),
+                "type": snap.get("type"),
+                "changed": snap.get("changed", False),
+                "is_new": snap.get("is_new", False),
+            }
+            for name, snap in (sd.get("vars") or {}).items()
+        }
+        slim.append(item)
+    return slim
 
 
 def build_insight_response(
