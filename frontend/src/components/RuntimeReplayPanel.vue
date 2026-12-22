@@ -80,6 +80,19 @@ const varChanges = computed<VarChange[]>(() => {
     })
   }
 
+  // Attribute mutations (`self.count += x`, `n1.next = n2`) do not change the
+  // local variable snapshot — show them as their own before → after rows.
+  for (const ch of curr.attr_changes || []) {
+    changes.push({
+      name: ch.path,
+      type: ch.old == null ? 'new' : 'changed',
+      prevValue: ch.old ?? '',
+      currValue: ch.new ?? '',
+      prevType: '', currType: '',
+      flash: true,
+    })
+  }
+
   // Sort: new/changed first, then removed, then unchanged
   return changes.sort((a, b) => {
     const order = { new: 0, changed: 1, removed: 2, unchanged: 3 }

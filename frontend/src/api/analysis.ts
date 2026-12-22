@@ -60,6 +60,14 @@ export interface InsightResponse {
   detected_patterns?: DetectedPattern[]
 }
 
+export interface AttrChange {
+  var: string
+  attr: string
+  path: string
+  old: string | null
+  new: string | null
+}
+
 export interface StepData {
   index: number
   file: string
@@ -76,6 +84,7 @@ export interface StepData {
   narration?: string
   semantic_tags?: string[]
   visual_priority?: number
+  attr_changes?: AttrChange[]
 }
 
 export interface AnalyzeResponse {
