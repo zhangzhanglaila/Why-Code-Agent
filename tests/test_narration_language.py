@@ -314,3 +314,47 @@ class TestCallNarration:
         step = [s for s in r["timeline"] if s["code"].strip() == "y = double(x)"][0]
         assert step["changed"] == []
         assert step["vars"]["y"]["value"] == "6"
+
+
+class TestTupleAssignNarration:
+    """Subscript/attribute targets in a tuple assignment (`a[j], a[j+1] = ...`)
+    have no snapshot variable of their own — say the assignment, not `a[j]=?`."""
+
+    def test_subscript_swap_shows_source_not_question_marks(self):
+        code = (
+            "def sort2(a=[2, 1]):\n"
+            "    if a[0] > a[1]:\n"
+            "        a[0], a[1] = a[1], a[0]\n"
+            "    return a\n"
+        )
+        r = _steps(code, "sort2")
+        step = [s for s in r["timeline"] if "," in s["code"] and "=" in s["code"]][0]
+        assert step["narration"] == "同时赋值：a[0], a[1] = a[1], a[0]"
+        assert "?" not in step["narration"]
+
+    def test_plain_tuple_unpack_still_shows_values(self):
+        code = "def pair(a=1, b=2):\n    x, y = a, b\n    return x + y\n"
+        r = _steps(code, "pair")
+        step = [s for s in r["timeline"] if s["code"].strip() == "x, y = a, b"][0]
+        assert step["narration"] == "同时赋值：x=1, y=2"
+
+
+class TestNotConditionNarration:
+    def test_bool_flag_not_check_is_not_called_empty(self):
+        code = (
+            "def check():\n"
+            "    found = False\n"
+            "    if not found:\n"
+            "        return 'none yet'\n"
+            "    return 'ok'\n"
+        )
+        r = _steps(code, "check")
+        step = [s for s in r["timeline"] if s["code"].strip() == "if not found:"][0]
+        assert step["narration"] == "判断：not found → 真"
+        assert "为空" not in step["narration"]
+
+    def test_container_not_check_still_says_empty(self):
+        code = "def notempty(xs=[1, 2]):\n    if not xs:\n        return 0\n    return len(xs)\n"
+        r = _steps(code, "notempty")
+        step = [s for s in r["timeline"] if s["code"].strip() == "if not xs:"][0]
+        assert "是否为空" in step["narration"]

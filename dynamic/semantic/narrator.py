@@ -272,6 +272,16 @@ class AssignRule(SemanticRule):
         if len(targets) == 1 and isinstance(targets[0], (ast.Tuple, ast.List)):
             names = [self._get_name(t) for t in targets[0].elts]
             vals = [self._var_val(vars_, n) for n in names]
+            if any(v == '?' for v in vals):
+                # Subscript/attribute targets (`a[j], a[j+1] = ...`) have no
+                # snapshot entry of their own. Say what the target expression
+                # is instead of printing `a[j]=?`.
+                rhs = ', '.join(self._expr_to_str(e) for e in (value.elts if isinstance(value, (ast.Tuple, ast.List)) else [value]))
+                return ExecutionEvent(
+                    event_type='assignment', narration=f'同时赋值：{", ".join(names)} = {rhs}',
+                    semantic_tags=['tuple_unpack'], target_var=self._find_primary_var(targets[0].elts[0]),
+                    depth_delta=depth_delta,
+                )
             pairs = ', '.join(f'{n}={v}' for n, v in zip(names, vals))
             return ExecutionEvent(
                 event_type='assignment', narration=f'同时赋值：{pairs}',
@@ -402,6 +412,14 @@ class ConditionRule(SemanticRule):
             if isinstance(test.operand, ast.Name):
                 var = test.operand.id
                 val = self._var_val(vars_, var)
+                if val in ('True', 'False'):
+                    # `if not found:` where found is a bool is a flag check,
+                    # not a null check.
+                    return ExecutionEvent(
+                        event_type='condition', narration=f'判断：not {var} → {verdict}',
+                        semantic_tags=['branch'], target_var=var,
+                        depth_delta=depth_delta, visual_priority=3,
+                    )
                 return ExecutionEvent(
                     event_type='condition', narration=f'检查 {var} 是否为空 → {val}{verdict_suffix}',
                     semantic_tags=['null_check', 'base_case'], target_var=var,
