@@ -732,6 +732,16 @@ class SemanticNarrator:
     _comp_to_str = SemanticRule._comp_to_str
     _verdict = ConditionRule._verdict
 
+    def _called_name(self, stmt: ast.AST) -> Optional[str]:
+        """Name of the function called directly by this statement, if any."""
+        if isinstance(stmt, ast.Expr) and isinstance(stmt.value, ast.Call):
+            return self._call_name(stmt.value)
+        if isinstance(stmt, ast.Assign) and isinstance(stmt.value, ast.Call):
+            return self._call_name(stmt.value)
+        if isinstance(stmt, ast.Return) and isinstance(stmt.value, ast.Call):
+            return self._call_name(stmt.value)
+        return None
+
     def _parse(self):
         try:
             tree = ast.parse(self.code)
@@ -750,7 +760,8 @@ class SemanticNarrator:
                      attr_changes: Optional[List[dict]] = None,
                      raised_error: Optional[dict] = None,
                      line_runs: Optional[List[dict]] = None,
-                     before_vars: Optional[Dict[str, Any]] = None) -> ExecutionEvent:
+                     before_vars: Optional[Dict[str, Any]] = None,
+                     current_func: Optional[str] = None) -> ExecutionEvent:
         """Analyze a single execution step and return unified IR."""
         code = (code_line or '').strip()
         depth_delta = depth - prev_depth
@@ -782,6 +793,23 @@ class SemanticNarrator:
             stmt, code, vars_snapshot, depth, depth_delta,
             self._func_names, self._class_names,
         )
+        # A call to a user-defined function is only a recursive call when it
+        # is the function currently running that calls itself. `bar` calling
+        # `foo` (or the script calling `foo` at top level) is plain delegation.
+        if current_func and 'recursion' in event.semantic_tags:
+            called = self._called_name(stmt)
+            if called and called != current_func:
+                if event.event_type == 'recursive_call':
+                    event.event_type = 'function_call'
+                if event.narration.startswith('递归调用 '):
+                    event.narration = '调用 ' + event.narration[len('递归调用 '):]
+                elif event.narration == '返回递归调用的结果':
+                    event.narration = f'返回 {called}() 的结果'
+                event.semantic_tags = [
+                    t for t in event.semantic_tags if t != 'recursion'
+                ]
+                if 'function_call' not in event.semantic_tags:
+                    event.semantic_tags.append('function_call')
         # The recorder knows what the frame actually handed back — use it
         # instead of guessing from the return expression.
         if isinstance(stmt, ast.Return) and return_value is not None:

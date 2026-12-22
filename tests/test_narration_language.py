@@ -259,3 +259,58 @@ class TestNoRegressions:
         r = _steps(code, "factorial")
         assert r["timeline"][-1]["narration"] == "返回 120"
         assert all(not PLACEHOLDER.search(s["narration"]) for s in r["timeline"])
+
+
+class TestCallNarration:
+    """A call to another function is delegation, not recursion. Only the
+    function currently running calling itself is `递归调用`."""
+
+    def test_helper_call_is_not_labelled_recursive(self):
+        code = (
+            "def double(x):\n"
+            "    return x * 2\n\n"
+            "def caller(x=3):\n"
+            "    y = double(x)\n"
+            "    return y\n"
+        )
+        r = _steps(code, "caller")
+        call_step = [s for s in r["timeline"] if s["code"].strip() == "y = double(x)"][0]
+        assert call_step["event_type"] == "function_call"
+        assert call_step["narration"] == "调用 double(x) → 6"
+        assert "递归" not in call_step["narration"]
+        assert "recursion" not in (call_step.get("semantic_tags") or [])
+
+    def test_top_level_script_call_to_helper_is_not_recursive(self):
+        code = "def foo(x):\n    return x * 2\n\nprint(foo(3))\n"
+        r = _steps(code, "")
+        helper_step = [s for s in r["timeline"] if s["code"].strip() == "return x * 2"][0]
+        assert helper_step["event_type"] == "return"
+        for s in r["timeline"]:
+            assert "递归调用" not in (s.get("narration") or ""), s
+
+    def test_self_call_statement_is_still_recursive(self):
+        code = (
+            "def countdown(n=3):\n"
+            "    if n <= 0:\n"
+            "        return 0\n"
+            "    countdown(n - 1)\n"
+            "    return n\n"
+        )
+        r = _steps(code, "countdown")
+        call_steps = [s for s in r["timeline"] if s["code"].strip() == "countdown(n - 1)"]
+        assert call_steps
+        assert all(s["event_type"] == "recursive_call" for s in call_steps)
+        assert all(s["narration"] == "递归调用 countdown(n - 1)" for s in call_steps)
+
+    def test_assign_from_helper_is_function_call(self):
+        code = (
+            "def double(x):\n"
+            "    return x * 2\n\n"
+            "def caller(x=3):\n"
+            "    y = double(x)\n"
+            "    return y\n"
+        )
+        r = _steps(code, "caller")
+        step = [s for s in r["timeline"] if s["code"].strip() == "y = double(x)"][0]
+        assert step["changed"] == []
+        assert step["vars"]["y"]["value"] == "6"

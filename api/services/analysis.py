@@ -578,6 +578,7 @@ def _apply_narration(code: str, steps_data: list) -> list:
                 raised_error=sd.get("raised_error"),
                 line_runs=sd.get("line_runs"),
                 before_vars=sd.get("before_vars"),
+                current_func=sd.get("func"),
             )
             sd["event_type"] = event.event_type
             sd["narration"] = event.narration
