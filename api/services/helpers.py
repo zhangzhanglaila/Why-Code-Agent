@@ -90,8 +90,49 @@ def extract_func_name(code: str, func_name: str) -> str:
     return ""
 
 
+def _is_main_guard(node: ast.If) -> bool:
+    """`if __name__ == "__main__":` — a run-from-here marker, not program logic."""
+    test = node.test
+    if not isinstance(test, ast.Compare) or len(test.ops) != 1:
+        return False
+    if not isinstance(test.ops[0], ast.Eq):
+        return False
+    sides = [test.left, test.comparators[0]]
+    has_name = any(isinstance(s, ast.Name) and s.id == "__name__" for s in sides)
+    has_main = any(isinstance(s, ast.Constant) and s.value == "__main__" for s in sides)
+    return has_name and has_main
+
+
+def _is_constant_assign(node: ast.stmt) -> bool:
+    """`NAME = <literal>` — a module-level constant, not script logic."""
+    if isinstance(node, ast.Assign):
+        if len(node.targets) != 1 or not isinstance(node.targets[0], ast.Name):
+            return False
+        try:
+            ast.literal_eval(node.value)
+            return True
+        except Exception:
+            return False
+    if isinstance(node, ast.AnnAssign):
+        if not isinstance(node.target, ast.Name) or node.value is None:
+            return False
+        try:
+            ast.literal_eval(node.value)
+            return True
+        except Exception:
+            return False
+    return False
+
+
 def has_top_level_executable_code(code: str) -> bool:
-    """Return True when submitted code contains script-like top-level statements."""
+    """Return True when submitted code contains script-like top-level statements.
+
+    Module-level constants (`PI = 3.14`, `NUMS = [3, 1, 2]`), imports,
+    definitions and a `if __name__ == "__main__":` guard are setup, not the
+    program itself: a file that defines functions next to constants should be
+    analysed by running one of its functions, not by wrapping the whole file
+    into a script that stops after assigning `PI`.
+    """
     try:
         tree = ast.parse(code)
     except SyntaxError:
@@ -104,7 +145,18 @@ def has_top_level_executable_code(code: str) -> bool:
         ast.AsyncFunctionDef,
         ast.ClassDef,
     )
-    return any(not isinstance(node, passive) for node in tree.body)
+    defs = [n for n in tree.body if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef))]
+    for node in tree.body:
+        if isinstance(node, passive):
+            continue
+        if _is_constant_assign(node):
+            continue
+        if isinstance(node, ast.If) and _is_main_guard(node):
+            continue
+        return True
+    # Only definitions/constants at top level. If there are no functions or
+    # classes to call, the assignments themselves are the script.
+    return not defs
 
 
 def wrap_script_as_function(code: str, func_name: str = SCRIPT_ENTRYPOINT) -> str:
