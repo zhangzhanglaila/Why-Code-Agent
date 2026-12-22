@@ -942,8 +942,7 @@ function getCausalRole(stepIdx: number): string {
   display: flex;
   flex-direction: column;
   gap: 12px;
-  height: 100%;
-  overflow: hidden;
+  min-height: 100%;
 }
 
 .replay-empty {
@@ -1337,7 +1336,11 @@ function getCausalRole(stepIdx: number): string {
   display: grid;
   grid-template-columns: 1fr 1fr 1fr;
   gap: 12px;
-  flex: 1;
+  /* Keep the three columns usable when the waterfall / diagnostics stack up
+     above and below: grow the panel (it scrolls) instead of collapsing the
+     columns to a sliver. */
+  flex: 1 0 auto;
+  min-height: 360px;
   overflow: hidden;
 }
 
@@ -1447,6 +1450,11 @@ function getCausalRole(stepIdx: number): string {
   background: rgba(16, 185, 129, 0.06);
 }
 
+.vars-list {
+  flex: 1;
+  overflow-y: auto;
+}
+
 .var-row {
   padding: 6px 8px;
   border-bottom: 1px solid rgba(148, 163, 184, 0.08);
@@ -1552,7 +1560,7 @@ function getCausalRole(stepIdx: number): string {
   flex-direction: column;
   border: 1px solid var(--border);
   border-radius: 6px;
-  overflow: hidden;
+  overflow-y: auto;
   gap: 8px;
   padding: 8px;
 }
