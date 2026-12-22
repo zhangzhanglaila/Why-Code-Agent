@@ -510,8 +510,11 @@ export function useSemanticModel() {
     const inLoop = steps.filter(s => s.index >= lo && s.index <= hi)
     const loopCode = inLoop.map(s => s.code)
 
+    // `for x in xs:` and `while cond:` both make a loop; the card says how
+    // the loop walks (元素逐个轮到 vs 条件成立就再来一遍).
     let loopVar = ''
     let loopSource = ''
+    let whileCond = ''
     let loopHeaderStep: number | undefined
     for (const s of inLoop) {
       const m = s.code.match(/^for\s+(\w+)\s+in\s+(.+):/)
@@ -521,8 +524,13 @@ export function useSemanticModel() {
         loopHeaderStep = s.index
         break
       }
+      const w = s.code.match(/^while\s+(.+):/)
+      if (w) {
+        whileCond = w[1].trim()
+        loopHeaderStep = s.index
+      }
     }
-    if (!loopVar) return []
+    if (!loopVar && !whileCond) return []
 
     const body = inLoop.filter(s => s.kind === 'mutation' || s.kind === 'branch')
     const bodyCode = body.map(s => s.code)
@@ -630,10 +638,28 @@ export function useSemanticModel() {
 
     const result = variableRoles.value.find(v => v.role === '装最终结果的')
     const out: LogicStep[] = []
-    out.push({
-      text: `一遍走过 ${loopSource || '所有元素'}：${loopVar} 逐个轮到`,
-      step: loopHeaderStep,
-    })
+    out.push(
+      loopVar
+        ? { text: `一遍走过 ${loopSource || '所有元素'}：${loopVar} 逐个轮到`, step: loopHeaderStep }
+        : { text: `只要 ${whileCond} 还成立，就再来一遍`, step: loopHeaderStep },
+    )
+    // A while loop usually walks a counter toward its limit (`i -= 1` /
+    // `i += 1`); naming that is the loop-specific half of the strategy.
+    if (whileCond && !pairMatch) {
+      const stepMatch = (() => {
+        for (const s of body) {
+          const m = s.code.match(/^(\w+)\s*(\+=|-=|\+\s*1|-\s*1)\s*\S+/)
+          if (m) return { name: m[1], op: m[2].startsWith('-') ? '减小' : '增大', step: s.index }
+        }
+        return null
+      })()
+      if (stepMatch) {
+        collected.unshift({
+          text: `每圈让 ${stepMatch.name} ${stepMatch.op}一点，直到条件不再成立`,
+          step: stepMatch.step,
+        })
+      }
+    }
     out.push(...collected.slice(0, 2))
     if (result) {
       out.push({ text: `最后把 ${result.name} 交出去` })
