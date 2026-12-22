@@ -117,3 +117,69 @@ class TestResultSummary:
         exp = _run(SCORES, "analyze_scores")["explanation"]
         assert "出错" not in exp["summary"]
         assert "叫停" not in exp["summary"]
+
+
+class TestNoneAndScriptWording:
+    """A function without `return` did not "return None" — it never returned
+    anything. A top-level script is "这段代码", not the synthetic `__main__()`.
+    A helper's return is not the caller's result."""
+
+    def test_implicit_none_says_no_return_statement(self):
+        r = _run("def f(x=1):\n    y = x + 1\n", "f")
+        one = r["insight"].one_liner
+        summary = r["explanation"]["summary"]
+        for text in (one, summary, r["insight"].explanation_levels["level3_insight"]):
+            assert "没有写 return" in text
+            assert "返回 None" not in text
+            assert "空值（None）" not in text
+        # The final state is the outcome when there is no return value.
+        assert "y = 2" in one
+
+    def test_explicit_return_none_still_says_returns_none(self):
+        r = _run("def f(x=1):\n    y = x + 1\n    return None\n", "f")
+        assert "最后返回 None" in r["insight"].one_liner
+        assert "没有写 return" not in r["insight"].one_liner
+
+    def test_pattern_headline_for_implicit_none_does_not_claim_a_return(self):
+        r = _run(
+            "def collect(xs=[1, 2, 3]):\n    out = []\n    for x in xs:\n        out.append(x)\n",
+            "collect",
+        )
+        one = r["insight"].one_liner
+        assert "没有写 return" in one
+        assert "最后返回 None" not in one
+        assert "空值（None）" not in one
+
+    def test_script_never_shows_dunder_main(self):
+        for code in ("x = 5\ny = x + 1\n", "print('hi')\n",
+                     "total = 0\nfor i in range(5):\n    total += i\n"):
+            r = _run(code, "")
+            for text in (r["insight"].one_liner, r["explanation"]["summary"],
+                         r["insight"].explanation_levels["level3_insight"]):
+                assert "__main__" not in text, text
+            assert "这段代码" in r["insight"].one_liner
+
+    def test_script_reports_final_state(self):
+        r = _run("x = 5\ny = x + 1\n", "")
+        assert "x = 5" in r["insight"].one_liner
+        assert "y = 6" in r["insight"].one_liner
+        assert "没有返回值" in r["insight"].one_liner
+
+    def test_helper_return_is_not_attributed_to_caller(self):
+        r = _run("def foo(x):\n    return x * 2\n\nprint(foo(3))\n", "")
+        summary = r["explanation"]["summary"]
+        assert "return x * 2" not in summary
+        assert "由 `" not in summary
+        assert "没有返回值" in summary
+
+    def test_named_function_returning_helper_result_is_attributed_to_return_line(self):
+        code = "def double(x=3):\n    return x * 2\n\ndef outer(x=3):\n    return double(x)\n"
+        r = _run(code, "outer")
+        assert "return double(x)" in r["explanation"]["summary"]
+        assert "return x * 2" not in r["explanation"]["summary"]
+
+    def test_error_headline_for_script_has_no_dunder_main(self):
+        r = _run("x = 1\nz = x / 0\n", "")
+        assert "__main__" not in r["insight"].one_liner
+        assert "这段代码" in r["insight"].one_liner
+        assert "第 2 行" in r["insight"].one_liner

@@ -37,7 +37,9 @@ def explain_result(
 
     # A run that raised or was cut off has no result to explain — say that
     # plainly instead of describing a None the code never returned.
-    from reasoning.insight_summarizer import _abnormal_one_liner
+    from reasoning.insight_summarizer import (
+        _abnormal_one_liner, _describe_none_ending, _display_prefix, _entry_call_id,
+    )
     abnormal = _abnormal_one_liner(timeline, func_name)
     if abnormal:
         return {
@@ -50,9 +52,16 @@ def explain_result(
             "critical_steps": 0,
         }
 
-    # Find the return step
+    # Find the return step — only inside the frame the user asked about.
+    # A helper's `return x * 2` is not what the entry function returned:
+    # `print(foo(3))` at top level returns None, and saying it was "算出 by
+    # `return x * 2`" attributes the helper's work to the caller.
+    entry_cid = _entry_call_id(timeline)
+    entry_steps = (
+        [s for s in steps if s.call_id == entry_cid] if entry_cid is not None else steps
+    )
     return_step = None
-    for step in reversed(steps):
+    for step in reversed(entry_steps):
         if step.code_line.strip().startswith("return"):
             return_step = step
             break
@@ -78,6 +87,10 @@ def explain_result(
         result, result_repr, lineage, critical_steps, func_name,
         return_vars=return_vars, recursion_depth=recursion_depth,
         return_code=(return_step.code_line.strip() if return_step else ""),
+        none_ending=(
+            _describe_none_ending(timeline, result, func_name)
+            if result is None else ""
+        ),
     )
 
     return {
@@ -257,11 +270,18 @@ def _build_summary(
     return_vars: Optional[List[str]] = None,
     recursion_depth: int = 0,
     return_code: str = "",
+    none_ending: str = "",
 ) -> str:
     """Build a one-line plain-Chinese summary of how the result came about."""
-    name = f"{func_name}()" if func_name else "这段代码"
+    from reasoning.insight_summarizer import _display_prefix
+    name = _display_prefix(func_name)
     if len(result_repr) > 80:
         result_repr = result_repr[:77] + "…"
+    if result is None and none_ending:
+        # A function without a return statement did not return None — it
+        # never returned anything. `_describe_none_ending` says so and
+        # reports where the variables ended up.
+        return none_ending
     if recursion_depth > 1:
         if "*" in return_code:
             combine = "相乘"
@@ -270,10 +290,10 @@ def _build_summary(
         else:
             combine = "合并"
         if recursion_depth >= 3:
-            return f"{name} 自己调用自己，一层层拆成 {recursion_depth} 层，再把每层的结果{combine}，最后返回 {result_repr}。"
-        return f"{name} 自己调用自己 {recursion_depth} 层，算出并返回 {result_repr}。"
+            return f"{name}自己调用自己，一层层拆成 {recursion_depth} 层，再把每层的结果{combine}，最后返回 {result_repr}。"
+        return f"{name}自己调用自己 {recursion_depth} 层，算出并返回 {result_repr}。"
     if not lineage:
-        return f"{name} 最后返回 {result_repr}。"
+        return f"{name}最后返回 {result_repr}。"
 
     # Mention the variables the return line actually hands back.
     returned = set(return_vars or [])
@@ -283,15 +303,15 @@ def _build_summary(
     primary_changes = [l for l in primary if l["event"] == "changed"]
     if primary_changes:
         last = primary_changes[-1]
-        return f"{name} 返回 {result_repr}，其中 {last['variable']} 到第 {last['line']} 行变成了 {last['value']}。"
+        return f"{name}返回 {result_repr}，其中 {last['variable']} 到第 {last['line']} 行变成了 {last['value']}。"
     if others and any(l["event"] == "changed" for l in others):
         last = [l for l in others if l["event"] == "changed"][-1]
-        return f"{name} 返回 {result_repr}，关键变量 {last['variable']} 在第 {last['line']} 行变成了 {last['value']}。"
+        return f"{name}返回 {result_repr}，关键变量 {last['variable']} 在第 {last['line']} 行变成了 {last['value']}。"
     # Nothing changed after the inputs were bound: the return line itself is
     # the computation (e.g. `return a + b`).
     if return_code:
-        return f"{name} 返回 {result_repr}，由 `{return_code}` 直接算出。"
-    return f"{name} 返回 {result_repr}。"
+        return f"{name}返回 {result_repr}，由 `{return_code}` 直接算出。"
+    return f"{name}最后返回 {result_repr}。"
 
 
 def explain_result_text(

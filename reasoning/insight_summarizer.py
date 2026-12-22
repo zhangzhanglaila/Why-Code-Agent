@@ -7,6 +7,7 @@ Three layers:
 """
 
 from __future__ import annotations
+import ast
 import json
 import os
 import re
@@ -393,6 +394,110 @@ def _short_repr(value: Any, limit: int = 60) -> str:
     return text if len(text) <= limit else text[: limit - 1] + "…"
 
 
+_SCRIPT_ENTRY_NAMES = {"", "__main__", "<module>"}
+
+
+def _is_script_entry(func_name: str) -> bool:
+    """Top-level script code is wrapped in a synthetic `__main__()`; that
+    name is an implementation detail, never something to show a learner."""
+    return not func_name or func_name in _SCRIPT_ENTRY_NAMES
+
+
+def _display_prefix(func_name: str) -> str:
+    """Subject of a sentence: `total() ` for named functions (trailing space
+    so `f() 把数据算完` reads naturally) or `这段代码` for scripts."""
+    if _is_script_entry(func_name):
+        return "这段代码"
+    return f"{func_name}() "
+
+
+def _entry_call_id(timeline: ExecutionTimeline) -> Optional[int]:
+    """call_id of the frame the user asked about (the outermost call)."""
+    for evt in getattr(timeline, "call_events", None) or []:
+        if evt.parent_call_id is None:
+            return evt.call_id
+    return None
+
+
+def _entry_steps(timeline: ExecutionTimeline) -> List[ExecutionStep]:
+    cid = _entry_call_id(timeline)
+    if cid is None:
+        return list(timeline.steps)
+    scoped = [s for s in timeline.steps if s.call_id == cid]
+    return scoped or list(timeline.steps)
+
+
+def _return_state(timeline: ExecutionTimeline, result: Any) -> str:
+    """How the entry frame handed control back to its caller.
+
+    - 'value': returned something (not None)
+    - 'explicit_none': ran a `return` / `return None` statement
+    - 'implicit_none': fell off the end without a return statement
+    - 'unknown_none': inline `if ...: return None` — can't tell if taken
+    """
+    if result is not None:
+        return "value"
+    steps = _entry_steps(timeline)
+    if not steps:
+        return "implicit_none"
+    last = max(steps, key=lambda s: s.step_index)
+    code = (last.code_line or "").strip()
+    try:
+        stmt = ast.parse(code).body[0]
+    except Exception:
+        return "explicit_none" if code.startswith("return") else "implicit_none"
+    if isinstance(stmt, ast.Return):
+        return "explicit_none"
+    if isinstance(stmt, (ast.If, ast.While, ast.For)) and any(
+        isinstance(node, ast.Return) for node in ast.walk(stmt)
+    ):
+        return "unknown_none"
+    return "implicit_none"
+
+
+def _final_state_note(timeline: ExecutionTimeline, limit: int = 3) -> str:
+    """`结束时 x = 1、y = 2` — where the variables ended up. Used when the
+    code never returned anything, so the final state IS the outcome."""
+    steps = _entry_steps(timeline)
+    if not steps:
+        return ""
+    last = max(steps, key=lambda s: s.step_index)
+    state = last.state_after or {}
+    parts: List[str] = []
+    for name, snap in state.items():
+        if name.startswith("_") or name in ("self", "cls"):
+            continue
+        text = getattr(snap, "value_repr", None)
+        if text is None:
+            continue
+        text = str(text)
+        if len(text) > 40:
+            text = text[:39] + "…"
+        parts.append(f"{name} = {text}")
+        if len(parts) >= limit:
+            break
+    return "结束时 " + "、".join(parts) if parts else ""
+
+
+def _describe_none_ending(
+    timeline: ExecutionTimeline, result: Any, func_name: str
+) -> str:
+    """A full sentence for a run whose result is None.
+
+    `f() 最后返回 None` is wrong for a function without any `return` — it
+    did not return None, it never returned anything. Say that instead, and
+    tell the learner where the variables ended up."""
+    name = _display_prefix(func_name)
+    note = _final_state_note(timeline)
+    tail = f"，{note}" if note else ""
+    state = _return_state(timeline, result)
+    if _is_script_entry(func_name):
+        return f"{name}跑完后没有返回值{tail}。"
+    if state == "implicit_none":
+        return f"{name}里没有写 return，算完后没有返回值{tail}。"
+    return f"{name}最后返回 None{tail}。"
+
+
 def _data_sources(timeline: ExecutionTimeline) -> List[str]:
     """Parameters the call was made with — where the data comes from.
 
@@ -405,6 +510,21 @@ def _data_sources(timeline: ExecutionTimeline) -> List[str]:
     return sources[:3]
 
 
+def _pattern_ending(
+    timeline: ExecutionTimeline, result: Any, func_name: str
+) -> str:
+    """Closing clause for a pattern sentence (`…，最后返回 6。`)."""
+    if result is not None:
+        return f"最后返回 {_short_repr(result, 80)}。"
+    note = _final_state_note(timeline)
+    tail = f"；{note}" if note else ""
+    if _is_script_entry(func_name):
+        return f"{note}。" if note else "跑完后没有返回值。"
+    if _return_state(timeline, result) == "implicit_none":
+        return f"但没有写 return，算完后没有返回值{tail}。"
+    return f"最后返回 None{tail}。"
+
+
 def _generate_insight(
     timeline: ExecutionTimeline,
     result: Any,
@@ -414,15 +534,16 @@ def _generate_insight(
 ) -> str:
     """Generate a one-sentence plain-Chinese summary of what the run did."""
     result_repr = _short_repr(result, 80)
-    name = f"{func_name}()" if func_name else "这段代码"
+    name = _display_prefix(func_name)
     sources = _data_sources(timeline)
     source_text = "、".join(sources) if sources else "手里的数据"
     src = f" {source_text} " if sources else "数据"
 
     pattern_names = {p.name: p for p in patterns}
+    ending = _pattern_ending(timeline, result, func_name)
 
     if "memoization" in pattern_names and "building" in pattern_names:
-        return f"{name} 把算过的结果存进表里反复使用，最后返回 {result_repr}。"
+        return f"{name}把算过的结果存进表里反复使用，{ending}"
     if "accumulation" in pattern_names and "selection" in pattern_names:
         acc_var = ""
         for p in patterns:
@@ -430,34 +551,31 @@ def _generate_insight(
                 acc_var = p.evidence[0].split(" ", 1)[0]
                 break
         return (
-            f"{name} 把{src}逐个过一遍：满足条件的挑出来，同时累加进 {acc_var or '结果'}，"
-            f"最后返回 {result_repr}。"
+            f"{name}把{src}逐个过一遍：满足条件的挑出来，同时累加进 {acc_var or '结果'}，"
+            f"{ending}"
         )
     if "accumulation" in pattern_names:
-        return f"{name} 把{src}一个个累加起来，最后返回 {result_repr}。"
+        return f"{name}把{src}一个个累加起来，{ending}"
     if "building" in pattern_names and "selection" in pattern_names:
-        return f"{name} 从{src}里挑出符合条件的，收集成一个新结果，最后返回 {result_repr}。"
+        return f"{name}从{src}里挑出符合条件的，收集成一个新结果，{ending}"
     if "building" in pattern_names:
-        return f"{name} 一步步把结果搭出来，最后返回 {result_repr}。"
+        return f"{name}一步步把结果搭出来，{ending}"
     if "ordering" in pattern_names:
-        return f"{name} 对{src}排序整理后返回 {result_repr}。"
+        return f"{name}对{src}排序整理，{ending}"
     if "search" in pattern_names:
-        return f"{name} 在{src}里查找，找到就停，最后返回 {result_repr}。"
+        return f"{name}在{src}里查找，找到就停，{ending}"
     if "transformation" in pattern_names:
-        return f"{name} 把{src}变换成新的形式，最后返回 {result_repr}。"
+        return f"{name}把{src}变换成新的形式，{ending}"
     if isinstance(result, (dict, list, tuple)) and result:
         kind = {"dict": "字典", "list": "列表", "tuple": "元组"}[type(result).__name__]
-        return f"{name} 处理完{src}后，得到一个{kind}：{result_repr}。"
-    result_type = type(result)
-    if result_type is bool or isinstance(result, (int, float)):
+        return f"{name}处理完{src}后，得到一个{kind}：{result_repr}。"
+    if result is None:
+        return _describe_none_ending(timeline, result, func_name)
+    if type(result) is bool or isinstance(result, (int, float, str)):
         result_desc = result_repr
-    elif isinstance(result, str):
-        result_desc = result_repr
-    elif result is None:
-        result_desc = "空值（None）"
     else:
         result_desc = result_repr
-    return f"{name} 把{src}算完后，得到 {result_desc}。"
+    return f"{name}把{src}算完后，得到 {result_desc}。"
 
 
 def _generate_level_explanations(
@@ -503,7 +621,9 @@ def _generate_level_explanations(
     level2 = f"Algorithm structure ({len(phases)} phases, {len(patterns)} patterns):\n" + "\n".join(level2_lines)
 
     # Level 3: Cognitive insight (why it works)
-    insight = _generate_insight(timeline, result, func_name, patterns, phases)
+    insight = _abnormal_one_liner(timeline, func_name) or _generate_insight(
+        timeline, result, func_name, patterns, phases
+    )
     level3 = f"Insight: {insight}"
 
     return {
@@ -519,16 +639,16 @@ def _abnormal_one_liner(timeline: ExecutionTimeline, func_name: str) -> Optional
     """Plain-language headline for a run that raised or was cut off.
 
     Returns None for normal runs."""
-    name = f"{func_name}()" if func_name else "这段代码"
+    name = _display_prefix(func_name)
     error = getattr(timeline, "error", None)
     if error:
         where = f"第 {error.get('line')} 行" if error.get("line") else "某一行"
         msg = error.get("message") or ""
         detail = f"{error.get('type', '错误')}" + (f": {msg}" if msg else "")
-        return f"{name} 在{where}出错了 —— {detail}。"
+        return f"{name}在{where}出错了 —— {detail}。"
     if getattr(timeline, "limit_reason", None):
         kind = "跑得太久" if timeline.limit_reason == "time" else "步数太多"
-        return f"{name} {kind}还没结束，被叫停了（可能是循环停不下来）。"
+        return f"{name}{kind}还没结束，被叫停了（可能是循环停不下来）。"
     return None
 
 
