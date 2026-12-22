@@ -56,6 +56,8 @@ start_frontend.bat
 
 打开 [http://localhost:5173](http://localhost:5173)。依赖：Python 3.10+（`pip install pyyaml fastapi uvicorn`）、Node.js（前端依赖脚本会自动安装）。
 
+> ⚠️ **安全提示**：这个工具会**真的在本机执行你粘贴的代码**（为了逐行录制变量变化）。它只监听 `127.0.0.1`，默认只允许本地前端访问（跨域来源白名单在 `api/server.py`，可用环境变量 `WCA_CORS_ORIGINS` 覆盖），但**不是安全沙箱**——只运行你信任的代码，不要把它直接暴露到公网。`/api/run` 使用受限子进程，限制仍然有限。
+
 ## CLI（命令行仍在）
 
 ```bash

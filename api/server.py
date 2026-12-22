@@ -19,12 +19,30 @@ sys.path.insert(0, PROJECT_ROOT)
 
 app = FastAPI(title="Why-Code-Agent API", version="2.0")
 
+# This server runs pasted code on the same machine. Only the local dev
+# frontend may call it from a browser: a wildcard origin would let any
+# website you visit drive the API. For a hosted deployment, list its origin
+# in WCA_CORS_ORIGINS (comma separated).
+_DEFAULT_ORIGINS = [
+    "http://localhost:5173",
+    "http://127.0.0.1:5173",
+    "http://localhost:4173",
+    "http://127.0.0.1:4173",
+    "http://localhost:8000",
+    "http://127.0.0.1:8000",
+]
+_cors_env = os.environ.get("WCA_CORS_ORIGINS", "").strip()
+_allowed_origins = (
+    [o.strip() for o in _cors_env.split(",") if o.strip()]
+    if _cors_env else _DEFAULT_ORIGINS
+)
+
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
-    allow_credentials=True,
-    allow_methods=["*"],
-    allow_headers=["*"],
+    allow_origins=_allowed_origins,
+    allow_credentials=False,
+    allow_methods=["GET", "POST"],
+    allow_headers=["Content-Type"],
 )
 
 
