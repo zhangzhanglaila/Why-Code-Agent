@@ -1,6 +1,6 @@
 import { defineStore } from 'pinia'
 import { ref, computed, watch } from 'vue'
-import type { InsightResponse, StepData, DetectedPattern } from '../api/analysis'
+import type { InsightResponse, StepData, DetectedPattern, StructureStep } from '../api/analysis'
 
 export const useAnalysisStore = defineStore('analysis', () => {
   // Input
@@ -28,6 +28,9 @@ export const useAnalysisStore = defineStore('analysis', () => {
   const failureAttribution = ref<any>(null)
   const causalChain = ref<any>(null)
   const callGraph = ref<any>(null)
+  // Object graph per step (linked list / tree nodes and their pointers),
+  // built from the same recorded run — empty for runs without user objects.
+  const structure = ref<StructureStep[]>([])
   // 换个输入试试：用户在实验区改的参数，随下一次分析一起提交
   const argOverrides = ref<Record<string, unknown>>({})
 
@@ -406,6 +409,7 @@ export const useAnalysisStore = defineStore('analysis', () => {
     failureAttribution.value = null
     causalChain.value = null
     callGraph.value = null
+    structure.value = []
     // argOverrides survives reset: the experiment panel sets it right
     // before triggering a run, and the user's intent should outlive it.
     sessionId.value = ''
@@ -427,7 +431,7 @@ export const useAnalysisStore = defineStore('analysis', () => {
   return {
     code, language, funcName,
     loading, error, activeTab,
-    insightResult, failureAttribution, causalChain, callGraph, argOverrides,
+    insightResult, failureAttribution, causalChain, callGraph, structure, argOverrides,
     sessionId,
     analysisCode, analysisFuncName, analysisLanguage,
     currentStep, isPlaying, playSpeed,

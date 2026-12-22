@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { ref, computed, watch, onUnmounted, nextTick } from 'vue'
 import { useAnalysisStore } from '../store/analysisStore'
+import StructurePanel from './StructurePanel.vue'
 
 const store = useAnalysisStore()
 
@@ -563,6 +564,9 @@ function isCausalStep(stepIdx: number): boolean {
   return causalChainLinks.value.some((l: any) => l.step === stepIdx)
 }
 
+// ─── 对象和指针 (object graph from the same run) ──────────────────
+const structureSteps = computed(() => store.structure || [])
+
 function getCausalRole(stepIdx: number): string {
   const link = causalChainLinks.value.find((l: any) => l.step === stepIdx)
   return link?.role || ''
@@ -687,6 +691,13 @@ function getCausalRole(stepIdx: number): string {
           </div>
         </div>
       </div>
+
+      <!-- 对象和指针：链表/树节点在内存里谁连着谁 -->
+      <StructurePanel
+        v-if="structureSteps.length"
+        :structure="structureSteps"
+        :step="replayStep"
+      />
 
       <!-- Main content: 3-column layout -->
       <div class="replay-content">

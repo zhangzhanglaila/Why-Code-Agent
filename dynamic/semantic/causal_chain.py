@@ -28,6 +28,22 @@ class CausalChainEngine:
     }
 
     @staticmethod
+    def _readable_value(snap: Optional[Dict[str, Any]]) -> str:
+        """Variable value for a sentence: turn `<Node object>` into `Node(3)`
+        when the snapshot carries the object's attributes."""
+        if not snap:
+            return ''
+        val = snap.get('value', '') or ''
+        attrs = snap.get('attrs')
+        if attrs and isinstance(val, str) and val.startswith('<') and val.endswith(' object>'):
+            tname = snap.get('type') or val[1:].split(' ', 1)[0]
+            if 'val' in attrs:
+                return f"{tname}({attrs['val']})"
+            inner = ', '.join(f'{k}={v}' for k, v in list(attrs.items())[:3])
+            return f'{tname}({inner})' if inner else tname
+        return val
+
+    @staticmethod
     def build_dependency_graph(steps: List[Dict[str, Any]], block_meta: dict = None) -> dict:
         """Build SSA-like versioned dependency graph."""
         versions = {}
@@ -69,7 +85,9 @@ class CausalChainEngine:
                 current_version[v] = ver_name
                 write_versions.append(ver_name)
 
-                val = (step.get('vars') or {}).get(v, {}).get('value', '')
+                val = CausalChainEngine._readable_value(
+                    (step.get('vars') or {}).get(v),
+                )
                 if val == '':
                     # Some writes (for-loop variables, in-line mutations) only
                     # become visible in the next snapshot — backfill from the
@@ -77,7 +95,7 @@ class CausalChainEngine:
                     for later in steps[idx + 1:]:
                         later_snap = (later.get('vars') or {}).get(v)
                         if later_snap and later_snap.get('value', '') != '':
-                            val = later_snap.get('value')
+                            val = CausalChainEngine._readable_value(later_snap)
                             break
                 versions[ver_name] = {
                     'var': v, 'version': count, 'step': idx,

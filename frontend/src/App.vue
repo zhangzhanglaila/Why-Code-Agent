@@ -105,6 +105,7 @@ async function runAnalysis() {
       if (replay?.attribution) {
         store.failureAttribution = replay.attribution
       }
+      store.structure = replay?.structure || []
     } else {
       store.error = bundle.error || '分析失败'
     }

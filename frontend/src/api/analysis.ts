@@ -426,10 +426,28 @@ export async function getCausalChain(code: string, funcName: string, language: s
   return _requestJson<CausalChainResult>(res, 'Causal chain')
 }
 
+export interface StructureNode {
+  id: number
+  type: string
+  val: string
+  attrs: Record<string, string>
+  refs: Record<string, number>
+  label: string
+}
+
+export interface StructureStep {
+  step: number
+  nodes: StructureNode[]
+  bindings: Record<string, number>
+  changed_nodes: number[]
+  changed_edges: [number, string, number][]
+}
+
 export interface ReplayPayload {
   causal_chain?: CausalChainResult['causal_chain']
   attribution?: FailureAttributionResult['attribution']
   call_graph?: CausalChainResult['call_graph']
+  structure?: StructureStep[]
 }
 
 export interface AnalyzeBundleResponse extends InsightResponse {

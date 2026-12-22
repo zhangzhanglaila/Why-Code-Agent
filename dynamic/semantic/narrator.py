@@ -56,6 +56,42 @@ def _attr_path(node: ast.AST) -> str:
     return ''
 
 
+def _object_label(snap: Dict[str, Any]) -> str:
+    """`<Node object>` → `Node(3)` using the snapshot's public attributes.
+
+    A bare `<Node object>` tells a learner nothing; the node's own value is
+    the one thing they care about when a pointer moves.
+    """
+    attrs = snap.get('attrs') or {}
+    tname = snap.get('type') or 'object'
+    if not isinstance(attrs, dict) or not attrs:
+        return ''
+    if 'val' in attrs:
+        return f'{tname}({attrs["val"]})'
+    parts = ', '.join(f'{k}={v}' for k, v in list(attrs.items())[:3])
+    return f'{tname}({parts})' if parts else ''
+
+
+def _attr_value_show(vars_snapshot: Dict[str, Any], ch: dict) -> str:
+    """Readable new value for an attribute change: `<Node object>` on
+    `n1.next = n2` becomes `Node(7)` when the target object is known."""
+    new = ch.get("new")
+    if not (isinstance(new, str) and new.startswith('<') and new.endswith(' object>')):
+        return str(new)
+    holder = vars_snapshot.get(ch.get("var"))
+    if not isinstance(holder, dict):
+        return str(new)
+    target_id = (holder.get("attr_refs") or {}).get(ch.get("attr"))
+    if target_id is None:
+        return str(new)
+    for snap in vars_snapshot.values():
+        if isinstance(snap, dict) and snap.get("memory_id") == target_id:
+            label = _object_label(snap)
+            if label:
+                return label
+    return str(new)
+
+
 # ─── IR Types ───────────────────────────────────────────────────
 
 @dataclass
@@ -227,7 +263,12 @@ class SemanticRule(ABC):
         if v is None:
             return '?'
         if isinstance(v, dict):
-            return str(v.get('value', '?'))[:40]
+            raw = v.get('value', '?')
+            if isinstance(raw, str) and raw.startswith('<') and raw.endswith(' object>'):
+                shown = _object_label(v)
+                if shown:
+                    return shown[:40]
+            return str(raw)[:40]
         return str(v)[:40]
 
     def _namespace(self, vars_: Dict[str, Any]) -> Dict[str, Any]:
@@ -854,10 +895,11 @@ class SemanticNarrator:
                 target_path = _attr_path(target)
                 for ch in attr_changes:
                     if ch.get("path") == target_path:
+                        new_show = _attr_value_show(vars_snapshot, ch)
                         if ch.get("old") is None:
-                            event.narration = f'{ch["path"]} 设成 {ch["new"]}'
+                            event.narration = f'{ch["path"]} 设成 {new_show}'
                         else:
-                            event.narration = f'{ch["path"]} 从 {ch["old"]} 变成 {ch["new"]}'
+                            event.narration = f'{ch["path"]} 从 {ch["old"]} 变成 {new_show}'
                         break
         # One-line compound statements keep their inline body on the same
         # source line as the header. The header rule alone would say "循环条件

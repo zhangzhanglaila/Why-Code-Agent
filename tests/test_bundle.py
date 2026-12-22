@@ -98,3 +98,79 @@ class TestDetectedPatterns:
         from api.services.analysis import build_insight_response
         r = build_insight_response("def add(a=1, b=2):\n    return a + b\n", "add", "python")
         assert r["detected_patterns"] == []
+
+
+class TestStructurePayload:
+    """The object graph (linked list / tree nodes and pointers) is built from
+    the same recorded timeline — no second execution — and is empty for runs
+    that hold no user-defined objects."""
+
+    LINKED = """class Node:
+    def __init__(self, val):
+        self.val = val
+        self.next = None
+
+def build_and_traverse():
+    n1 = Node(3)
+    n2 = Node(7)
+    n1.next = n2
+    current = n1
+    total = 0
+    while current is not None:
+        total += current.val
+        current = current.next
+    return total"""
+
+    def test_linked_list_exposes_nodes_and_pointers(self):
+        from api.services.analysis import build_analysis_bundle
+        r = build_analysis_bundle(self.LINKED, "", "python")
+        assert r["success"] is True
+        structure = r["replay"]["structure"]
+        assert structure, "linked list should produce a structure timeline"
+        last = structure[-1]
+        labels = sorted(n["label"] for n in last["nodes"])
+        assert labels == ["Node(3)", "Node(7)"]
+        by_label = {n["label"]: n for n in last["nodes"]}
+        assert by_label["Node(3)"]["refs"]["next"] == by_label["Node(7)"]["id"]
+        assert last["bindings"]["n1"] == by_label["Node(3)"]["id"]
+
+    def test_pointer_change_is_marked_when_current_moves(self):
+        from api.services.analysis import build_analysis_bundle
+        r = build_analysis_bundle(self.LINKED, "", "python")
+        structure = r["replay"]["structure"]
+        # The step after `current = current.next` moves the binding to n2.
+        moved = [e for e in structure if e["bindings"].get("current") == e["bindings"].get("n2")]
+        assert moved, "binding should move to the second node while walking"
+
+    def test_plain_data_run_has_no_structure(self):
+        from api.services.analysis import build_analysis_bundle
+        r = build_analysis_bundle(SCORES, "analyze_scores", "python")
+        assert r["success"] is True
+        assert r["replay"]["structure"] == []
+
+    def test_bundle_runs_code_once(self):
+        from api.services import analysis as A
+        calls = {"n": 0}
+        orig = A.prepare_execution
+
+        def counting(*a, **kw):
+            calls["n"] += 1
+            return orig(*a, **kw)
+
+        A.prepare_execution = counting
+        try:
+            r = A.build_analysis_bundle(self.LINKED, "", "python")
+        finally:
+            A.prepare_execution = orig
+        assert r["success"] is True
+        assert calls["n"] == 1
+
+
+class TestCausalReadableObjects:
+    def test_node_object_rendered_with_value(self):
+        from api.services.analysis import build_analysis_bundle
+        r = build_analysis_bundle(TestStructurePayload.LINKED, "", "python")
+        joined = " ".join(r["replay"]["causal_chain"]["causal_sentences"])
+        assert "<Node object>" not in joined
+        assert "Node(3)" in joined
+        assert "Node(7)" in joined

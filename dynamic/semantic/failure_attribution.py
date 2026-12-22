@@ -205,12 +205,27 @@ class FailureAttribution:
         _TYPE_NAMES = {'int': '整数', 'float': '小数', 'str': '文本', 'list': '列表',
                        'dict': '字典', 'set': '集合', 'tuple': '元组', 'bool': '真假值',
                        'NoneType': '空值'}
+        _BUILTIN_TYPES = {'int', 'float', 'str', 'list', 'dict', 'set', 'tuple', 'bool',
+                          'bytes', 'complex', 'frozenset', 'range'}
+
+        def _acceptable_type_pair(a: str, b: str) -> bool:
+            pair = (a, b)
+            acceptable = {('int', 'float'), ('float', 'int'), ('NoneType', 'int'), ('NoneType', 'str')}
+            if pair in acceptable or (b, a) in acceptable:
+                return True
+            # A pointer/node variable that becomes empty at the end of a walk
+            # (`current = current.next` reaching None) is how linked lists end,
+            # not a type bug.
+            if 'NoneType' in pair:
+                other = a if b == 'NoneType' else b
+                return other not in _BUILTIN_TYPES and other not in _TYPE_NAMES
+            return False
+
         for name, info in var_types.items():
             if len(info['types']) > 1:
                 type_list = list(info['types'])
-                acceptable = {('int', 'float'), ('float', 'int'), ('NoneType', 'int'), ('NoneType', 'str')}
                 pair = (type_list[0], type_list[1]) if len(type_list) == 2 else None
-                if pair and pair not in acceptable and (pair[1], pair[0]) not in acceptable:
+                if pair and not _acceptable_type_pair(*pair):
                     severity = _worse(severity, 'warning')
                     type_names = ' → '.join(_TYPE_NAMES.get(t, t) for t in type_list)
                     findings.append({

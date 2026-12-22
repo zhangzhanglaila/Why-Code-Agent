@@ -242,6 +242,8 @@ def build_steps_data(timeline: ExecutionTimeline) -> list:
                 "is_new": name in step.new_vars,
                 "memory_id": snap.memory_id,
                 "is_alias_of": snap.is_reference_to,
+                "attrs": snap.attrs,
+                "attr_refs": snap.attr_refs,
             }
         steps_data.append({
             "index": step.step_index,
@@ -503,6 +505,73 @@ def build_insight_response(
                 pass
 
 
+def _build_structure_steps(steps_data: list) -> list:
+    """Per-step object graph for user-defined objects (linked list, tree…).
+
+    Built from the same timeline as the replay — no second execution. Each
+    variable snapshot carries the object's attributes (`attrs`) and which
+    attributes point at another object (`attr_refs`), so we can draw nodes
+    and pointers. Only steps that actually hold such objects are emitted; a
+    run over plain numbers/lists gets an empty list.
+    """
+    from dynamic.semantic.causal_chain import CausalChainEngine
+
+    entries = []
+    prev_nodes: Dict[str, dict] = {}
+    prev_bindings: Dict[str, int] = {}
+    max_nodes = 24
+    for sd in steps_data:
+        nodes: Dict[str, dict] = {}
+        bindings: Dict[str, int] = {}
+        for name, snap in (sd.get("vars") or {}).items():
+            attrs = snap.get("attrs")
+            mid = snap.get("memory_id")
+            if not attrs or mid is None:
+                continue
+            bindings[name] = mid
+            key = str(mid)
+            if key in nodes or len(nodes) >= max_nodes:
+                continue
+            refs = snap.get("attr_refs") or {}
+            nodes[key] = {
+                "id": mid,
+                "type": snap.get("type") or "",
+                "val": attrs.get("val", ""),
+                "attrs": attrs,
+                "refs": {k: v for k, v in refs.items() if v is not None},
+                "label": CausalChainEngine._readable_value(snap),
+            }
+        if not nodes:
+            prev_nodes = {}
+            prev_bindings = {}
+            continue
+        changed_nodes = []
+        changed_edges = []
+        for key, node in nodes.items():
+            old = prev_nodes.get(key)
+            if old is None:
+                changed_nodes.append(node["id"])
+            elif old.get("attrs") != node["attrs"] or old.get("refs") != node["refs"]:
+                changed_nodes.append(node["id"])
+                for attr, target in node["refs"].items():
+                    if old.get("refs", {}).get(attr) != target:
+                        changed_edges.append([node["id"], attr, target])
+        # Re-pointing a variable also counts as a change to the object graph.
+        for name, mid in bindings.items():
+            if name in prev_bindings and prev_bindings[name] != mid:
+                if mid not in changed_nodes:
+                    changed_nodes.append(mid)
+        entries.append({
+            "step": sd.get("index", len(entries)),
+            "nodes": list(nodes.values()),
+            "bindings": bindings,
+            "changed_nodes": changed_nodes,
+            "changed_edges": changed_edges,
+        })
+        prev_nodes, prev_bindings = nodes, bindings
+    return entries
+
+
 def _build_replay_payload(timeline: ExecutionTimeline, steps_data: list) -> dict:
     """Causal chain + failure attribution + call graph for the replay tab.
 
@@ -537,6 +606,7 @@ def _build_replay_payload(timeline: ExecutionTimeline, steps_data: list) -> dict
         "causal_chain": analysis,
         "attribution": attribution,
         "call_graph": call_graph,
+        "structure": _build_structure_steps(steps_data),
     }
 
 
@@ -553,11 +623,16 @@ def build_analysis_bundle(
     try:
         session = cache_get(response.get("session_id", ""))
         timeline = session.get("timeline") if session else None
+        full_steps = session.get("steps_data") if session else None
     except Exception:
         timeline = None
+        full_steps = None
     if timeline is None:
         return response
-    steps_data = response.get("timeline") or build_steps_data(timeline)
+    # Use the full server-side steps (with attrs / memory ids) so the causal
+    # chain can render `<Node object>` as `Node(3)` — the response's slimmed
+    # timeline has already dropped those fields.
+    steps_data = full_steps or build_steps_data(timeline)
     response["replay"] = _build_replay_payload(timeline, steps_data)
     return response
 

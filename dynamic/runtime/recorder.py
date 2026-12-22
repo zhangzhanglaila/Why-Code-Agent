@@ -31,6 +31,10 @@ class VariableSnapshot:
     is_reference_to: Optional[str] = None  # if points to another tracked var
     container_keys: Optional[List] = None   # shallow keys/indexes for containers
     attrs: Optional[Dict[str, str]] = None  # public attribute values of user objects
+    # Public attributes of a user object that point at another user object:
+    # {attr_name: id(target)}. Lets the structure view draw real pointers
+    # (n1.next → n2) without running the code a second time.
+    attr_refs: Optional[Dict[str, int]] = None
 
 
 @dataclass
@@ -404,6 +408,41 @@ def _object_attrs(val: Any, max_attrs: int = 12, max_len: int = 60) -> Optional[
                 continue
             attrs[str(k)] = _safe_repr(v, max_len)
         return attrs or None
+    except Exception:
+        return None
+
+
+def _object_refs(val: Any, max_attrs: int = 12) -> Optional[Dict[str, int]]:
+    """Public attributes of a user object that hold another user object.
+
+    Returns {attr_name: id(target)} for attributes whose value has a
+    `__dict__` (another node/record). Builtin values and None are covered by
+    `_object_attrs`' reprs instead.
+    """
+    try:
+        if isinstance(val, (type, type(None), bool, int, float, str, bytes, list, dict, set, tuple,
+                            frozenset, range, slice, complex, bytearray)):
+            return None
+        import types
+        if isinstance(val, (types.ModuleType, types.FunctionType, types.BuiltinFunctionType,
+                            types.MethodType, types.BuiltinMethodType)):
+            return None
+        d = getattr(val, "__dict__", None)
+        if not isinstance(d, dict):
+            return None
+        refs: Dict[str, int] = {}
+        for i, (k, v) in enumerate(d.items()):
+            if i >= max_attrs:
+                break
+            if str(k).startswith("_"):
+                continue
+            if v is None or isinstance(v, (bool, int, float, str, bytes, list, dict, set, tuple)):
+                continue
+            if callable(v) and not isinstance(v, type):
+                continue
+            if hasattr(v, "__dict__"):
+                refs[str(k)] = id(v)
+        return refs or None
     except Exception:
         return None
 
@@ -931,6 +970,7 @@ class StateRecorder:
                     memory_id=id(val),
                     container_keys=_container_keys(val),
                     attrs=_object_attrs(val),
+                    attr_refs=_object_refs(val),
                 )
         except Exception:
             pass
