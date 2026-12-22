@@ -60,3 +60,41 @@ class TestBundle:
         r = build_insight_response(SCORES, "analyze_scores", "python")
         assert r["success"] is True
         assert "replay" not in r
+
+
+class TestDetectedPatterns:
+    """`detected_patterns` used to be hard-coded `[]`. It now mirrors the
+    insight's patterns with the step span where each one happened."""
+
+    def test_patterns_come_with_step_spans(self):
+        from api.services.analysis import build_insight_response
+        r = build_insight_response(SCORES, "analyze_scores", "python")
+        dp = r["detected_patterns"]
+        assert dp, "patterns should not be empty for analyze_scores"
+        by_name = {p["pattern_name"]: p for p in dp}
+        assert set(by_name) == {"accumulation", "building", "selection"}
+        for p in dp:
+            assert p["display_name"] and any("一" <= ch <= "鿿" for ch in p["display_name"])
+            assert 0 <= p["start_step"] <= p["end_step"] < r["total_steps"]
+            assert p["key_steps"] and p["key_steps"][0] == p["start_step"]
+            assert p["key_steps"][-1] == p["end_step"]
+            assert p["key_steps"] == sorted(p["key_steps"])
+            assert p["evidence"]
+
+    def test_pattern_span_covers_the_real_steps(self):
+        from api.services.analysis import build_insight_response
+        r = build_insight_response(SCORES, "analyze_scores", "python")
+        by_name = {p["pattern_name"]: p for p in r["detected_patterns"]}
+        steps = r["timeline"]
+        acc = by_name["accumulation"]
+        # Every key step of `accumulation` really updates `total`.
+        for idx in acc["key_steps"]:
+            assert steps[idx]["code"].strip() == "total += s", steps[idx]
+        bld = by_name["building"]
+        for idx in bld["key_steps"]:
+            assert steps[idx]["code"].strip() == "passed.append(s)", steps[idx]
+
+    def test_no_patterns_is_an_empty_list(self):
+        from api.services.analysis import build_insight_response
+        r = build_insight_response("def add(a=1, b=2):\n    return a + b\n", "add", "python")
+        assert r["detected_patterns"] == []

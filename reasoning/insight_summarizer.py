@@ -19,12 +19,41 @@ from dynamic.runtime.recorder import ExecutionTimeline, ExecutionStep
 
 # ── Pattern definitions ──────────────────────────────────────────────
 
+# Human-readable name for each detected pattern, shown in the UI.
+PATTERN_DISPLAY_NAMES: Dict[str, str] = {
+    "accumulation": "累加",
+    "building": "收集进容器",
+    "selection": "条件筛选",
+    "ordering": "先排序",
+    "memoization": "记忆表",
+    "search": "找到就停",
+    "swap": "两值交换",
+    "transformation": "变换序列",
+}
+
 @dataclass
 class Pattern:
     name: str
     confidence: float
     evidence: List[str]
     description: str
+    # Step span where the pattern was observed (indices into timeline.steps).
+    start_step: int = 0
+    end_step: int = 0
+    key_steps: List[int] = field(default_factory=list)
+
+    def to_detected(self) -> Dict[str, Any]:
+        """Shape consumed by the UI's pattern chips (`detected_patterns`)."""
+        return {
+            "pattern_name": self.name,
+            "display_name": PATTERN_DISPLAY_NAMES.get(self.name, self.name),
+            "description": self.description,
+            "start_step": self.start_step,
+            "end_step": self.end_step,
+            "confidence": self.confidence,
+            "key_steps": list(self.key_steps),
+            "evidence": list(self.evidence),
+        }
 
 
 @dataclass
@@ -53,6 +82,9 @@ def _detect_patterns(timeline: ExecutionTimeline, result: Any) -> List[Pattern]:
     """Detect algorithmic patterns from execution timeline."""
     patterns: List[Pattern] = []
     steps = timeline.steps
+
+    # Step spans observed per pattern name (filled as detectors fire).
+    observed: Dict[str, List[int]] = {}
 
     # Build variable change profiles
     var_changes: Dict[str, List[Tuple[int, str]]] = {}
@@ -102,11 +134,14 @@ def _detect_patterns(timeline: ExecutionTimeline, result: Any) -> List[Pattern]:
         if len(changes) >= 3 and _is_accumulator(var, changes):
             values = [v for _, v in changes]
             if _is_growing(values):
+                idx = [i for i, _ in changes]
+                observed["accumulation"] = idx
                 patterns.append(Pattern(
                     name="accumulation",
                     confidence=0.9,
                     evidence=[f"{var} 从 {values[0]} 一路变成 {values[-1]}（共更新 {len(values)} 次）"],
                     description=f"{var} 在循环里不断累加：{values[0]} → {values[-1]}",
+                    start_step=min(idx), end_step=max(idx),
                 ))
 
     # 2. Dict/List building pattern: container grows via append/update
@@ -116,17 +151,24 @@ def _detect_patterns(timeline: ExecutionTimeline, result: Any) -> List[Pattern]:
             snap = step.variables.get(var)
             if snap and snap.value_type in ("dict", "list", "set"):
                 if ".append(" in code or ".add(" in code or "[" in code and "] =" in code:
-                    patterns.append(Pattern(
-                        name="building",
-                        confidence=0.85,
-                        evidence=[f"第 {step.step_index} 步真的改了 {var}：{code}"],
-                        description=f"通过追加/赋值，一步步把 {var} 装满",
-                    ))
+                    b_steps = observed.get("building", [])
+                    b_steps.append(step.step_index)
+                    observed["building"] = b_steps
+                    if not any(p.name == "building" and var in p.description for p in patterns):
+                        patterns.append(Pattern(
+                            name="building",
+                            confidence=0.85,
+                            evidence=[f"第 {step.step_index} 步真的改了 {var}：{code}"],
+                            description=f"通过追加/赋值，一步步把 {var} 装满",
+                            start_step=step.step_index,
+                            end_step=step.step_index,
+                        ))
                     break
 
     # 3. Selection/filtering pattern: if-guard in loop
     loop_vars = set()
     filter_evidence = []
+    filter_steps: List[int] = []
     for step in steps:
         code = step.code_line.strip()
         if code.startswith("for ") or code.startswith("while "):
@@ -134,80 +176,119 @@ def _detect_patterns(timeline: ExecutionTimeline, result: Any) -> List[Pattern]:
                 loop_vars.add(name)
         if code.startswith("if ") and loop_vars:
             filter_evidence.append(f"第 {step.step_index} 步：{code}")
+            filter_steps.append(step.step_index)
 
     if filter_evidence and len(filter_evidence) >= 2:
+        observed["selection"] = filter_steps
         patterns.append(Pattern(
             name="selection",
             confidence=0.8,
             evidence=filter_evidence[:3],
             description="循环里按条件筛选，只有满足条件的才处理",
+            start_step=min(filter_steps), end_step=max(filter_steps),
         ))
 
     # 4. Sorting pattern
     for step in steps:
         code = step.code_line.strip()
         if "sorted(" in code or ".sort(" in code:
-            patterns.append(Pattern(
-                name="ordering",
-                confidence=0.95,
-                evidence=[f"第 {step.step_index} 步：{code}"],
-                description="用之前先把数据排好序",
-            ))
+            observed.setdefault("ordering", []).append(step.step_index)
+            if not any(p.name == "ordering" for p in patterns):
+                patterns.append(Pattern(
+                    name="ordering",
+                    confidence=0.95,
+                    evidence=[f"第 {step.step_index} 步：{code}"],
+                    description="用之前先把数据排好序",
+                    start_step=step.step_index, end_step=step.step_index,
+                ))
 
     # 5. DP/memoization pattern: dict used as cache
     for step in steps:
         code = step.code_line.strip()
         for var_name, snap in step.variables.items():
             if snap.value_type == "dict" and ("memo" in var_name.lower() or "cache" in var_name.lower()):
-                patterns.append(Pattern(
-                    name="memoization",
-                    confidence=0.9,
-                    evidence=[f"第 {step.step_index} 步出现缓存表 {var_name}"],
-                    description=f"把算过的结果记进 {var_name}，下次直接查",
-                ))
+                observed.setdefault("memoization", []).append(step.step_index)
+                if not any(p.name == "memoization" for p in patterns):
+                    patterns.append(Pattern(
+                        name="memoization",
+                        confidence=0.9,
+                        evidence=[f"第 {step.step_index} 步出现缓存表 {var_name}"],
+                        description=f"把算过的结果记进 {var_name}，下次直接查",
+                        start_step=step.step_index, end_step=step.step_index,
+                    ))
                 break
 
     # 6. Search pattern: looking for specific value
     for step in steps:
         code = step.code_line.strip()
         if "break" in code and step.changed_vars:
-            patterns.append(Pattern(
-                name="search",
-                confidence=0.7,
-                evidence=[f"第 {step.step_index} 步提前收工：{code}"],
-                description="找到就停，不再往下找",
-            ))
+            observed.setdefault("search", []).append(step.step_index)
+            if not any(p.name == "search" for p in patterns):
+                patterns.append(Pattern(
+                    name="search",
+                    confidence=0.7,
+                    evidence=[f"第 {step.step_index} 步提前收工：{code}"],
+                    description="找到就停，不再往下找",
+                    start_step=step.step_index, end_step=step.step_index,
+                ))
 
     # 7. Swap pattern: a, b = b, a
     for step in steps:
         code = step.code_line.strip()
         if re.match(r"\w+,\s*\w+\s*=\s*\w+,\s*\w+", code):
-            patterns.append(Pattern(
-                name="swap",
-                confidence=0.85,
-                evidence=[f"第 {step.step_index} 步：{code}"],
-                description="把两个变量的值对调",
-            ))
+            observed.setdefault("swap", []).append(step.step_index)
+            if not any(p.name == "swap" for p in patterns):
+                patterns.append(Pattern(
+                    name="swap",
+                    confidence=0.85,
+                    evidence=[f"第 {step.step_index} 步：{code}"],
+                    description="把两个变量的值对调",
+                    start_step=step.step_index, end_step=step.step_index,
+                ))
 
     # 8. Mapping pattern: transform input → output
     for step in steps:
         code = step.code_line.strip()
         for func in ("map(", "lambda", "comprehension"):
             if func in code:
-                patterns.append(Pattern(
-                    name="transformation",
-                    confidence=0.75,
-                    evidence=[f"第 {step.step_index} 步：{code}"],
-                    description="把一个序列变换成另一个",
-                ))
+                observed.setdefault("transformation", []).append(step.step_index)
+                if not any(p.name == "transformation" for p in patterns):
+                    patterns.append(Pattern(
+                        name="transformation",
+                        confidence=0.75,
+                        evidence=[f"第 {step.step_index} 步：{code}"],
+                        description="把一个序列变换成另一个",
+                        start_step=step.step_index, end_step=step.step_index,
+                    ))
                 break
 
-    # Deduplicate by name, keep highest confidence
+    # Deduplicate by name, keep highest confidence, and attach the observed
+    # step span (start/end + up to 5 representative steps).
     seen: Dict[str, Pattern] = {}
     for p in patterns:
         if p.name not in seen or p.confidence > seen[p.name].confidence:
             seen[p.name] = p
+    for name, p in seen.items():
+        idx = sorted(set(observed.get(name) or []))
+        if idx:
+            p.start_step = idx[0]
+            p.end_step = idx[-1]
+            p.key_steps = _sample_steps(idx, 5)
+        else:
+            p.start_step = p.end_step = 0
     return list(seen.values())
+
+
+def _sample_steps(steps: List[int], limit: int) -> List[int]:
+    """At most `limit` representative steps, keeping the first and last."""
+    if len(steps) <= limit:
+        return steps
+    if limit <= 2:
+        return steps[:limit]
+    middle = steps[1:-1]
+    count = limit - 2
+    picked = [middle[int(i * (len(middle) - 1) / max(1, count - 1))] for i in range(count)]
+    return sorted(set([steps[0]] + picked + [steps[-1]]))
 
 
 def _for_targets(code: str) -> List[str]:

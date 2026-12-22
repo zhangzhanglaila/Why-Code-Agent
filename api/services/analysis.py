@@ -356,7 +356,10 @@ def _build_insight_from_timeline(
     explanation = explain_result(timeline, result, actual_func_name)
 
     # Semantic narration
-    detected_patterns = _apply_narration(code, steps_data)
+    _apply_narration(code, steps_data)
+    # The patterns insight detected, with the step spans where they happened —
+    # the UI highlights them while replaying.
+    detected_patterns = [p.to_detected() for p in insight.patterns]
 
     # Semantic context
     ctx = build_semantic_context(timeline)
@@ -559,8 +562,8 @@ def build_analysis_bundle(
     return response
 
 
-def _apply_narration(code: str, steps_data: list) -> list:
-    """Apply semantic narration to steps data. Returns detected patterns."""
+def _apply_narration(code: str, steps_data: list) -> None:
+    """Attach plain-language narration to each step in place."""
     try:
         from dynamic.semantic.narrator import SemanticNarrator
         narrator = SemanticNarrator(code)
@@ -593,4 +596,3 @@ def _apply_narration(code: str, steps_data: list) -> list:
             prev_depth = sd.get("depth", 0)
     except Exception:
         pass
-    return []

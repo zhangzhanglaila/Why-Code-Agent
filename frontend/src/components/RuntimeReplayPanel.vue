@@ -178,6 +178,18 @@ const EVENT_COLORS: Record<string, string> = {
   raise: '#ef4444',
 }
 
+// ─── Detected patterns (what this code is doing, step-span aware) ──
+const patterns = computed(() => store.detectedPatterns || [])
+const activePatterns = computed(() =>
+  patterns.value.filter(p => replayStep.value >= p.start_step && replayStep.value <= p.end_step)
+)
+
+function jumpToStep(idx: number) {
+  stopPlay()
+  replayStep.value = Math.max(0, Math.min(idx, totalSteps.value - 1))
+  syncToStore()
+}
+
 // ─── Execution stats ──────────────────────────────────────────────
 const execStats = computed(() => {
   const s = steps.value
@@ -508,6 +520,21 @@ function getCausalRole(stepIdx: number): string {
         </div>
       </div>
 
+      <!-- 代码套路：这次运行里检测到的模式，点一下跳到它开始的地方 -->
+      <div v-if="patterns.length" class="pattern-bar">
+        <span class="pattern-title">这段代码的套路</span>
+        <button
+          v-for="p in patterns"
+          :key="p.pattern_name"
+          class="pattern-chip"
+          :class="{ active: replayStep >= p.start_step && replayStep <= p.end_step }"
+          :title="`第 ${p.start_step}–${p.end_step} 步：${p.description}`"
+          @click="jumpToStep(p.start_step)"
+        >
+          {{ p.display_name }}
+        </button>
+      </div>
+
       <!-- 调用瀑布：一层层调下去，结果一层层传回来 -->
       <div v-if="showWaterfall" class="call-waterfall">
         <div class="waterfall-header">
@@ -640,6 +667,15 @@ function getCausalRole(stepIdx: number): string {
               <span class="pointer-text">
                 {{ eventNarration.pointerMove.pointer }} 现在指着 {{ eventNarration.pointerMove.to_object }}
               </span>
+            </div>
+          </div>
+
+          <!-- Currently active pattern span -->
+          <div v-if="activePatterns.length" class="pattern-section">
+            <div class="changes-title">现在在做：</div>
+            <div v-for="p in activePatterns" :key="'p-' + p.pattern_name" class="pattern-note">
+              <span class="pattern-name">{{ p.display_name }}</span>
+              <span class="pattern-desc">{{ p.description }}</span>
             </div>
           </div>
 
@@ -793,6 +829,47 @@ function getCausalRole(stepIdx: number): string {
 }
 
 /* ─── Header ──────────────────────────────────────────── */
+/* ─── Pattern chips (detected code patterns) ─────────── */
+.pattern-bar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 6px 10px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--bg-card);
+}
+
+.pattern-title {
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--text-muted);
+  margin-right: 2px;
+}
+
+.pattern-chip {
+  font-size: 13px;
+  font-weight: 600;
+  padding: 2px 10px;
+  border-radius: 999px;
+  border: 1px solid #c7d2fe;
+  background: #eef2ff;
+  color: #4338ca;
+  cursor: pointer;
+  transition: background 0.15s, color 0.15s;
+}
+
+.pattern-chip:hover {
+  background: #e0e7ff;
+}
+
+.pattern-chip.active {
+  background: #4338ca;
+  border-color: #4338ca;
+  color: #fff;
+}
+
 /* ─── Call waterfall (recursion picture) ─────────────── */
 .call-waterfall {
   border: 1px solid var(--border);
@@ -1426,6 +1503,33 @@ function getCausalRole(stepIdx: number): string {
 .change-chip.changed {
   background: rgba(245, 158, 11, 0.1);
   color: #f59e0b;
+}
+
+/* Detected pattern currently covering the replay position */
+.pattern-section {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.pattern-note {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  font-size: 13px;
+  padding: 4px 8px;
+  border-radius: 4px;
+  background: #eef2ff;
+}
+
+.pattern-name {
+  font-weight: 700;
+  color: #4338ca;
+  white-space: nowrap;
+}
+
+.pattern-desc {
+  color: var(--text-muted);
 }
 
 .change-chip.new {
