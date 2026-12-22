@@ -97,6 +97,7 @@ def build_steps_data(timeline: ExecutionTimeline) -> list:
             "vars": var_states,
             "changed": step.changed_vars,
             "new_vars": step.new_vars,
+            "removed": step.removed_vars,
             "mutated": step.mutated_vars,
             "rebound": step.rebound_vars,
             "alias_groups": step.alias_groups,
@@ -108,6 +109,7 @@ def build_steps_data(timeline: ExecutionTimeline) -> list:
             "ast_reads": step.ast_reads,
             "ast_writes": step.ast_writes,
             "ssa_versions": step.ssa_versions,
+            "return_value": step.return_value,
         })
     return steps_data
 
@@ -243,6 +245,7 @@ def _apply_narration(code: str, steps_data: list) -> list:
                 prev_depth=prev_depth,
                 step_index=sd.get("index", 0),
                 call_id=sd.get("call_id", 0),
+                return_value=sd.get("return_value"),
             )
             sd["event_type"] = event.event_type
             sd["narration"] = event.narration
@@ -255,6 +258,6 @@ def _apply_narration(code: str, steps_data: list) -> list:
                     "to_object": event.pointer_move.to_object,
                 }
             prev_depth = sd.get("depth", 0)
-        return narrator.detected_patterns
     except Exception:
-        return []
+        pass
+    return []

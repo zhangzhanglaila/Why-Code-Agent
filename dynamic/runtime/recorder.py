@@ -52,6 +52,22 @@ class ExecutionStep:
     ast_reads: List[str] = field(default_factory=list)   # variables read (AST Load context)
     ast_writes: List[str] = field(default_factory=list)  # variables written (AST Store context)
     ssa_versions: Dict[str, int] = field(default_factory=dict)  # var → SSA version at this step
+    # Locals of this frame AFTER the line executed (filled in when the next
+    # event of the same frame arrives, or on return). `variables` is the
+    # pre-execution snapshot — the line event fires before the line runs —
+    # so anything that talks about "what this step did" must use this.
+    after_variables: Optional[Dict[str, VariableSnapshot]] = None
+    # Value handed back when this step was the frame's return (set on return).
+    return_value: Optional[str] = None
+    # Pre-execution snapshot, preserved after `variables` is finalized to the
+    # post-execution state (see get_timeline).
+    before_variables: Optional[Dict[str, VariableSnapshot]] = None
+
+    @property
+    def state_after(self) -> Dict[str, VariableSnapshot]:
+        """Post-execution locals; falls back to the pre-state when the frame
+        ended without another event (e.g. an exception unwound it)."""
+        return self.after_variables if self.after_variables is not None else self.variables
 
 
 @dataclass
@@ -67,11 +83,12 @@ class ExecutionTimeline:
     data_dependencies: List[DataDependency] = field(default_factory=list)  # RAW edges
 
     def get_variable_history(self, var_name: str) -> List[Tuple[int, Any]]:
-        """Get the history of a variable across all steps."""
+        """Get the history of a variable across all steps (post-step values)."""
         history = []
         for step in self.steps:
-            if var_name in step.variables:
-                history.append((step.step_index, step.variables[var_name]))
+            after = step.state_after
+            if var_name in after:
+                history.append((step.step_index, after[var_name]))
         return history
 
     def get_step(self, index: int) -> Optional[ExecutionStep]:
@@ -303,9 +320,18 @@ class DataDependency:
 
 
 def _safe_repr(val: Any, max_len: int = 200) -> str:
-    """Safe string representation of any value."""
+    """Safe string representation of any value.
+
+    Default object reprs embed the memory address (`<Node object at 0x7f...>`)
+    which is noise on screen and changes every run. Strip it.
+    """
     try:
         r = repr(val)
+        if " object at 0x" in r:
+            r = r.split(" object at 0x", 1)[0] + " object>"
+            # Drop the module prefix (<_user_code.Node object> → <Node object>)
+            if r.startswith('<') and '.' in r.split(' ')[0]:
+                r = '<' + r[1:].split(' object>')[0].rsplit('.', 1)[-1] + ' object>'
         if len(r) > max_len:
             r = r[:max_len] + "..."
         return r
@@ -511,6 +537,14 @@ class StateRecorder:
         sys.settrace(None)
 
     def get_timeline(self) -> ExecutionTimeline:
+        # Finalize snapshots: every step exposes its POST-execution locals in
+        # `variables`, so `step.variables[changed_var]` is the new value and
+        # diffing consecutive steps equals the step's own changed_vars.
+        # Pre-execution state stays available as `before_variables`.
+        for step in self._steps:
+            if step.after_variables is not None and step.before_variables is None:
+                step.before_variables = step.variables
+                step.variables = dict(step.after_variables)
         return ExecutionTimeline(
             steps=list(self._steps),
             target_files=self.target_files or set(),
@@ -649,6 +683,15 @@ class StateRecorder:
             'memory_id': id(return_val),
         }
 
+        # Close out this frame's last step: its post-execution state and the
+        # value it hands back. Implicit returns (falling off the end) never
+        # hit the duplicate-line branch, so fill the after-state here if needed.
+        last_step = self._frame_last_step.get(call_id)
+        if last_step is not None:
+            if last_step.after_variables is None:
+                last_step.after_variables = last_step.variables
+            last_step.return_value = ret_info['value']
+
         # Store pending return — will be matched when caller resumes
         self._pending_return[call_id] = {
             'return_step': self._step_index,
@@ -738,11 +781,17 @@ class StateRecorder:
 
         # Skip duplicate consecutive steps (same line + same depth — return double-fire).
         # The observed state still advances, so the per-frame snapshot must be updated
-        # even though no step is recorded.
+        # even though no step is recorded. call_id must match too: when a callee
+        # returns, the caller's call line is recorded again as the step that
+        # carries the return value — that is a real step, not a duplicate.
         if self._steps:
             prev = self._steps[-1]
-            if prev.line_number == line_no and prev.depth == self._depth and prev.function_name == func_name:
+            if (prev.line_number == line_no and prev.depth == self._depth
+                    and prev.function_name == func_name and prev.call_id == current_call_id):
                 self._frame_prev_locals[current_call_id] = current_snapshots
+                # The line just finished (e.g. a return event re-fires the
+                # return line) — record its post-execution state.
+                prev.after_variables = current_snapshots
                 return
 
         # ── Block scope tracking via indent ──
@@ -904,6 +953,11 @@ class StateRecorder:
             target_step.mutated_vars = mutated
             target_step.rebound_vars = rebound
             target_step.container_deltas = container_deltas
+            # The post-execution locals of the line that just finished. The
+            # pre-state stored on the step is the state BEFORE the line ran,
+            # so anyone describing what the line did (narration, state diff)
+            # must read this instead.
+            target_step.after_variables = current_snapshots
             # Bump SSA versions for runtime mutations that AST Store context
             # cannot see (e.g., lst.append(x) — the line has no assignment).
             # Skip vars already version-bumped by that step's own AST writes.

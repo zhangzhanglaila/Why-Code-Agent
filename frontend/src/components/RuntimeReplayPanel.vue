@@ -27,57 +27,60 @@ interface VarChange {
   flash: boolean  // animate on change
 }
 
+// The last value this variable had in the SAME call frame, before the
+// current step. Steps carry post-execution snapshots, so the previous
+// value lives in an earlier step of the same frame — not necessarily the
+// immediately preceding step (a callee's steps may sit in between).
+function prevValueInFrame(name: string, callId: number | undefined, beforeIndex: number): { value: string; type: string } | null {
+  const list = steps.value
+  const cid = callId || 0
+  for (let i = beforeIndex - 1; i >= 0; i--) {
+    const s = list[i]
+    if ((s.call_id || 0) !== cid) continue
+    const snap = s.vars?.[name]
+    if (snap) return { value: snap.value, type: snap.type || '' }
+  }
+  return null
+}
+
 const varChanges = computed<VarChange[]>(() => {
   const curr = currentStep.value
-  const prev = prevStep.value
   if (!curr) return []
 
   const currVars = curr.vars || {}
-  const prevVars = prev?.vars || {}
+  const changedSet = new Set(curr.changed || [])
+  const newSet = new Set(curr.new_vars || [])
+  const removedSet = new Set<string>(curr.removed || [])
   const changes: VarChange[] = []
 
   for (const [name, currSnap] of Object.entries(currVars)) {
     const snap = currSnap as any
-    const prevSnap = prevVars[name]
-    if (!prevSnap) {
-      changes.push({
-        name, type: 'new',
-        prevValue: '', currValue: snap.value,
-        prevType: '', currType: snap.type || '',
-        flash: true
-      })
-    } else if (snap.value !== prevSnap.value) {
-      // 值相同就标"没变"——重新绑定但值不变（如 b = a + b 算出同一个数）
-      // 对读者来说就是没变，标"变化了"反而自相矛盾。
-      changes.push({
-        name, type: 'changed',
-        prevValue: prevSnap.value, currValue: snap.value,
-        prevType: prevSnap.type || '', currType: snap.type || '',
-        flash: true
-      })
-    } else {
-      changes.push({
-        name, type: 'unchanged',
-        prevValue: prevSnap.value, currValue: snap.value,
-        prevType: prevSnap.type || '', currType: snap.type || '',
-        flash: false
-      })
-    }
+    // Trust the backend's per-frame diff ("what this line did") rather than
+    // re-deriving it from neighbouring snapshots.
+    const type: VarChange['type'] = newSet.has(name) ? 'new' : changedSet.has(name) ? 'changed' : 'unchanged'
+    const prevSnap = type === 'new' ? null : prevValueInFrame(name, curr.call_id, replayStep.value)
+    changes.push({
+      name, type,
+      prevValue: prevSnap?.value ?? '',
+      currValue: snap.value,
+      prevType: prevSnap?.type ?? '',
+      currType: snap.type || '',
+      flash: type !== 'unchanged'
+    })
   }
 
-  // Removed vars
-  for (const name of Object.keys(prevVars)) {
-    if (!(name in currVars)) {
-      changes.push({
-        name, type: 'removed',
-        prevValue: prevVars[name].value, currValue: '',
-        prevType: prevVars[name].type || '', currType: '',
-        flash: true
-      })
-    }
+  for (const name of removedSet) {
+    if (name in currVars) continue
+    const prevSnap = prevValueInFrame(name, curr.call_id, replayStep.value)
+    changes.push({
+      name, type: 'removed',
+      prevValue: prevSnap?.value ?? '', currValue: '',
+      prevType: prevSnap?.type ?? '', currType: '',
+      flash: true
+    })
   }
 
-  // Sort: new/changed first, then unchanged
+  // Sort: new/changed first, then removed, then unchanged
   return changes.sort((a, b) => {
     const order = { new: 0, changed: 1, removed: 2, unchanged: 3 }
     return (order[a.type] ?? 4) - (order[b.type] ?? 4)
@@ -152,13 +155,14 @@ const EVENT_LABELS: Record<string, string> = {
   return: '返回', pointer_move: '指针移动', pointer_update: '指针更新',
   list_op: '列表操作', loop: '循环', function_call: '函数调用',
   class_def: '类定义', function_def: '函数定义', pass: '跳过',
-  break: '跳出', continue: '继续', unknown: '',
+  break: '跳出', continue: '继续', unknown: '', raise: '报错',
 }
 
 const EVENT_COLORS: Record<string, string> = {
   assignment: '#3b82f6', condition: '#f59e0b', recursive_call: '#8b5cf6',
   return: '#10b981', pointer_move: '#ec4899', pointer_update: '#ec4899',
   list_op: '#06b6d4', loop: '#f97316', function_call: '#6366f1',
+  raise: '#ef4444',
 }
 
 // ─── Execution stats ──────────────────────────────────────────────

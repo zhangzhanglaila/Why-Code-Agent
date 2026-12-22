@@ -52,6 +52,7 @@ export interface StepData {
   vars: Record<string, { value: string; type: string; changed: boolean; is_new: boolean }>
   changed: string[]
   new_vars: string[]
+  removed?: string[]
   depth?: number
   call_id?: number
   event_type?: string

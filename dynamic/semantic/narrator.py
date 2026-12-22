@@ -26,6 +26,16 @@ from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional, Tuple
 
 
+# Marker returned when an expression cannot be evaluated from repr snapshots.
+_UNKNOWN = object()
+
+_CMP_STR = {
+    ast.Eq: '==', ast.NotEq: '!=', ast.Lt: '<', ast.LtE: '<=',
+    ast.Gt: '>', ast.GtE: '>=', ast.Is: 'is', ast.IsNot: 'is not',
+    ast.In: 'in', ast.NotIn: 'not in',
+}
+
+
 # ─── IR Types ───────────────────────────────────────────────────
 
 @dataclass
@@ -81,6 +91,8 @@ class SemanticRule(ABC):
             return f'{self._get_name(node.value)}.{node.attr}'
         if isinstance(node, ast.Subscript):
             return f'{self._get_name(node.value)}[{self._expr_to_str(node.slice)}]'
+        if isinstance(node, (ast.Tuple, ast.List)):
+            return ', '.join(self._get_name(e) for e in node.elts)
         return '?'
 
     def _expr_to_str(self, node: ast.AST) -> str:
@@ -93,28 +105,51 @@ class SemanticRule(ABC):
         if isinstance(node, ast.Call):
             name = self._call_name(node)
             args = ', '.join(self._expr_to_str(a) for a in node.args)
-            return f'{name}({args})'
+            kwargs = ', '.join(f'{kw.arg}={self._expr_to_str(kw.value)}' for kw in node.keywords if kw.arg)
+            parts = ', '.join(p for p in (args, kwargs) if p)
+            return f'{name}({parts})'
         if isinstance(node, ast.BinOp):
             return f'{self._expr_to_str(node.left)} {_op_str(type(node.op))} {self._expr_to_str(node.right)}'
         if isinstance(node, ast.Compare):
-            return f'{self._expr_to_str(node.left)} ...'
+            parts = [self._expr_to_str(node.left)]
+            for op, comparator in zip(node.ops, node.comparators):
+                parts.append(_CMP_STR.get(type(op), '?'))
+                parts.append(self._expr_to_str(comparator))
+            return ' '.join(parts)
         if isinstance(node, ast.Subscript):
             return f'{self._expr_to_str(node.value)}[{self._expr_to_str(node.slice)}]'
+        if isinstance(node, ast.Slice):
+            lower = self._expr_to_str(node.lower) if node.lower else ''
+            upper = self._expr_to_str(node.upper) if node.upper else ''
+            step = f':{self._expr_to_str(node.step)}' if node.step else ''
+            return f'{lower}:{upper}{step}'
         if isinstance(node, ast.List):
-            return '[...]'
+            return '[' + ', '.join(self._expr_to_str(e) for e in node.elts) + ']'
         if isinstance(node, ast.Dict):
-            return '{...}'
+            pairs = []
+            for k, v in zip(node.keys, node.values):
+                if k is None:
+                    pairs.append(f'**{self._expr_to_str(v)}')
+                else:
+                    pairs.append(f'{self._expr_to_str(k)}: {self._expr_to_str(v)}')
+            return '{' + ', '.join(pairs) + '}'
         if isinstance(node, ast.Tuple):
             elts = ', '.join(self._expr_to_str(e) for e in node.elts)
             return f'({elts})'
         if isinstance(node, ast.ListComp):
-            return '[... for ...]'
+            elt = self._expr_to_str(node.elt)
+            gens = []
+            for g in node.generators:
+                gens.append(f'for {self._get_name(g.target)} in {self._expr_to_str(g.iter)}')
+            return f'[{elt} {" ".join(gens)}]'
         if isinstance(node, ast.UnaryOp):
             return f'{_op_str(type(node.op))}{self._expr_to_str(node.operand)}'
         if isinstance(node, ast.BoolOp):
             op = 'and' if isinstance(node.op, ast.And) else 'or'
             return f' {op} '.join(self._expr_to_str(v) for v in node.values)
-        return '...'
+        if isinstance(node, ast.JoinedStr):
+            return 'f"…"'
+        return '…'
 
     def _call_name(self, node: ast.Call) -> str:
         if isinstance(node.func, ast.Name):
@@ -137,6 +172,8 @@ class SemanticRule(ABC):
                 found = self._find_primary_var(v)
                 if found:
                     return found
+        if isinstance(node, ast.Subscript):
+            return self._find_primary_var(node.value)
         return None
 
     def _is_none(self, node: ast.AST) -> bool:
@@ -152,11 +189,46 @@ class SemanticRule(ABC):
             return str(v.get('value', '?'))[:40]
         return str(v)[:40]
 
+    def _namespace(self, vars_: Dict[str, Any]) -> Dict[str, Any]:
+        """Literal values of the variables we can safely evaluate against."""
+        ns: Dict[str, Any] = {}
+        for name, v in vars_.items():
+            raw = v.get('value') if isinstance(v, dict) else v
+            if raw is None:
+                continue
+            try:
+                ns[name] = ast.literal_eval(str(raw))
+            except Exception:
+                continue
+        return ns
+
+    def _eval(self, node: ast.AST, vars_: Dict[str, Any]) -> Any:
+        """Best-effort evaluation of an expression against the snapshot.
+
+        Returns _UNKNOWN when the expression touches anything we cannot
+        reconstruct from repr strings (function calls, objects, …)."""
+        try:
+            ns = self._namespace(vars_)
+            expr = ast.Expression(body=node)
+            ast.fix_missing_locations(expr)
+            return eval(compile(expr, '<narrate>', 'eval'), {'__builtins__': {}}, ns)
+        except Exception:
+            return _UNKNOWN
+
+    def _rhs_show(self, node: ast.AST, vars_: Dict[str, Any]) -> str:
+        """Readable value of an expression: the variable's value when it is a
+        plain variable, otherwise the source expression itself."""
+        if isinstance(node, ast.Name):
+            val = self._var_val(vars_, node.id)
+            if val != '?':
+                return val
+        return self._expr_to_str(node)
+
 
 # ─── Concrete Rules ─────────────────────────────────────────────
 
 class AssignRule(SemanticRule):
-    """Handles: x = expr"""
+    """Handles: x = expr, a, b = b, a + b, d[k] = v, obj.attr = v"""
 
     def match(self, stmt, code, vars_, depth):
         return isinstance(stmt, ast.Assign)
@@ -166,17 +238,18 @@ class AssignRule(SemanticRule):
         value = stmt.value
 
         # Tuple assignment: a, b = expr
-        if len(targets) == 1 and isinstance(targets[0], ast.Tuple):
+        if len(targets) == 1 and isinstance(targets[0], (ast.Tuple, ast.List)):
             names = [self._get_name(t) for t in targets[0].elts]
             vals = [self._var_val(vars_, n) for n in names]
             pairs = ', '.join(f'{n}={v}' for n, v in zip(names, vals))
             return ExecutionEvent(
-                event_type='assignment', narration=f'更新 {pairs}',
+                event_type='assignment', narration=f'同时赋值：{pairs}',
                 semantic_tags=['tuple_unpack'], target_var=names[0],
                 depth_delta=depth_delta,
             )
 
-        target_name = self._get_name(targets[0])
+        target = targets[0]
+        target_name = self._get_name(target)
 
         # x = Constructor() → node creation
         if isinstance(value, ast.Call):
@@ -184,14 +257,16 @@ class AssignRule(SemanticRule):
             if call_name in class_names or call_name in ('Node', 'TreeNode', 'ListNode'):
                 val = self._var_val(vars_, target_name)
                 return ExecutionEvent(
-                    event_type='assignment', narration=f'创建节点 {target_name} = {val}',
+                    event_type='assignment', narration=f'新建节点 {target_name}（值 {val}）',
                     semantic_tags=['node_creation', 'heap_alloc'],
                     target_var=target_name, depth_delta=depth_delta, visual_priority=2,
                 )
             if call_name in func_names:
                 args_str = ', '.join(self._expr_to_str(a) for a in value.args)
+                val = self._var_val(vars_, target_name)
+                shown = f' → {val}' if val != '?' else ''
                 return ExecutionEvent(
-                    event_type='recursive_call', narration=f'调用 {call_name}({args_str})',
+                    event_type='recursive_call', narration=f'调用 {call_name}({args_str}){shown}',
                     semantic_tags=['recursion', 'function_call'],
                     target_var=target_name, depth_delta=depth_delta, visual_priority=5,
                 )
@@ -201,9 +276,36 @@ class AssignRule(SemanticRule):
                 semantic_tags=['function_call'], target_var=target_name, depth_delta=depth_delta,
             )
 
-        # x = literal
         val = self._var_val(vars_, target_name)
-        tags = ['initialization'] if val in ('0', '1', 'None', 'True', 'False', '{}', '[]') else []
+
+        # Subscript target: memo[i] = a
+        if isinstance(target, ast.Subscript):
+            rhs = self._rhs_show(value, vars_)
+            shown = f'（{val}）' if val != '?' else ''
+            return ExecutionEvent(
+                event_type='assignment', narration=f'把 {rhs} 放进 {target_name}{shown}',
+                semantic_tags=['mutation'], target_var=self._find_primary_var(target) or target_name,
+                depth_delta=depth_delta,
+            )
+
+        # Attribute target: self.val = val, n1.next = n2
+        if isinstance(target, ast.Attribute):
+            obj = self._get_name(target.value)
+            shown = f' → {val}' if val != '?' else ''
+            return ExecutionEvent(
+                event_type='assignment', narration=f'{obj}.{target.attr} = {self._rhs_show(value, vars_)}{shown}',
+                semantic_tags=['mutation', 'pointer'], target_var=obj,
+                depth_delta=depth_delta,
+            )
+
+        tags = ['initialization'] if val in ('0', '1', 'None', 'True', 'False', '{}', '[]', "''", '""') else []
+        if val == '?':
+            # The line did not produce a bound value for the target — e.g. the
+            # expression raised before assigning. Show the source expression.
+            return ExecutionEvent(
+                event_type='assignment', narration=f'{target_name} = {self._expr_to_str(value)}',
+                semantic_tags=tags, target_var=target_name, depth_delta=depth_delta,
+            )
         return ExecutionEvent(
             event_type='assignment', narration=f'{target_name} = {val}',
             semantic_tags=tags, target_var=target_name, depth_delta=depth_delta,
@@ -218,7 +320,7 @@ class AugAssignRule(SemanticRule):
 
     def narrate(self, stmt, code, vars_, depth, depth_delta, func_names, class_names):
         target_name = self._get_name(stmt.target)
-        op = _op_str(stmt.op)
+        op = _op_str(type(stmt.op))
         val = self._var_val(vars_, target_name)
 
         if isinstance(stmt.target, ast.Attribute):
@@ -231,6 +333,11 @@ class AugAssignRule(SemanticRule):
                 depth_delta=depth_delta,
             )
 
+        if val == '?':
+            return ExecutionEvent(
+                event_type='assignment', narration=f'{target_name} {op}= {self._expr_to_str(stmt.value)}',
+                semantic_tags=['accumulation'], target_var=target_name, depth_delta=depth_delta,
+            )
         return ExecutionEvent(
             event_type='assignment', narration=f'{target_name} {op}= {self._expr_to_str(stmt.value)} → {val}',
             semantic_tags=['accumulation'], target_var=target_name, depth_delta=depth_delta,
@@ -243,9 +350,20 @@ class ConditionRule(SemanticRule):
     def match(self, stmt, code, vars_, depth):
         return isinstance(stmt, (ast.If, ast.While))
 
+    def _verdict(self, test: ast.AST, vars_: Dict[str, Any]) -> str:
+        """'真' / '假' when the condition can be evaluated from the snapshot,
+        '' when it depends on something we cannot reconstruct."""
+        result = self._eval(test, vars_)
+        if result is _UNKNOWN:
+            return ''
+        return '真' if result else '假'
+
     def narrate(self, stmt, code, vars_, depth, depth_delta, func_names, class_names):
-        test = stmt.test if isinstance(stmt, ast.If) else stmt.test
+        test = stmt.test
         is_while = isinstance(stmt, ast.While)
+        prefix = '循环条件' if is_while else '判断'
+        verdict = self._verdict(test, vars_)
+        verdict_suffix = f' → {verdict}' if verdict else ''
 
         # if not x
         if isinstance(test, ast.UnaryOp) and isinstance(test.op, ast.Not):
@@ -253,7 +371,7 @@ class ConditionRule(SemanticRule):
                 var = test.operand.id
                 val = self._var_val(vars_, var)
                 return ExecutionEvent(
-                    event_type='condition', narration=f'检查 {var} 是否为空 → {val}',
+                    event_type='condition', narration=f'检查 {var} 是否为空 → {val}{verdict_suffix}',
                     semantic_tags=['null_check', 'base_case'], target_var=var,
                     depth_delta=depth_delta, visual_priority=3,
                 )
@@ -266,24 +384,22 @@ class ConditionRule(SemanticRule):
                     val = self._var_val(vars_, left_name)
                     if isinstance(op, ast.Is):
                         return ExecutionEvent(
-                            event_type='condition', narration=f'检查 {left_name} 是否为 None → {val}',
+                            event_type='condition', narration=f'检查 {left_name} 是不是空 → {val}{verdict_suffix}',
                             semantic_tags=['null_check', 'base_case'], target_var=left_name,
                             depth_delta=depth_delta, visual_priority=3,
                         )
                     if isinstance(op, ast.IsNot):
                         return ExecutionEvent(
-                            event_type='condition', narration=f'检查 {left_name} 是否有值 → {val}',
+                            event_type='condition', narration=f'检查 {left_name} 有没有值 → {val}{verdict_suffix}',
                             semantic_tags=['null_check'], target_var=left_name,
                             depth_delta=depth_delta, visual_priority=3,
                         )
 
-        # Generic condition
+        # Generic condition — show the full condition and whether it held.
         cond_str = self._expr_to_str(test)
         primary_var = self._find_primary_var(test)
-        val = self._var_val(vars_, primary_var) if primary_var else '?'
-        prefix = '循环条件' if is_while else '判断'
         return ExecutionEvent(
-            event_type='condition', narration=f'{prefix}: {cond_str} (={val})',
+            event_type='condition', narration=f'{prefix}：{cond_str}{verdict_suffix}',
             semantic_tags=['branch'], target_var=primary_var, depth_delta=depth_delta,
         )
 
@@ -297,7 +413,7 @@ class ReturnRule(SemanticRule):
     def narrate(self, stmt, code, vars_, depth, depth_delta, func_names, class_names):
         if stmt.value is None:
             return ExecutionEvent(
-                event_type='return', narration='返回 (无值)',
+                event_type='return', narration='返回（没有值）',
                 semantic_tags=['return'], depth_delta=depth_delta, visual_priority=4,
             )
 
@@ -307,11 +423,19 @@ class ReturnRule(SemanticRule):
             call_name = self._call_name(stmt.value)
             if call_name in func_names:
                 return ExecutionEvent(
-                    event_type='return', narration=f'返回递归结果',
+                    event_type='return', narration='返回递归调用的结果',
                     semantic_tags=['return', 'recursion'], depth_delta=depth_delta, visual_priority=4,
                 )
 
         val = self._var_val(vars_, expr_str.split('.')[0].split('[')[0])
+        if val == '?':
+            # Show the actual value of the returned expression when it can be
+            # computed from the snapshot (dict/list/arithmetic), else the source.
+            computed = self._eval(stmt.value, vars_)
+            if computed is not _UNKNOWN and not isinstance(computed, (list, dict, tuple, set)):
+                val = repr(computed)[:60]
+            elif computed is not _UNKNOWN:
+                val = repr(computed)[:80]
         return ExecutionEvent(
             event_type='return', narration=f'返回 {val if val != "?" else expr_str}',
             semantic_tags=['return'], depth_delta=depth_delta, visual_priority=4,
@@ -319,18 +443,27 @@ class ReturnRule(SemanticRule):
 
 
 class LoopRule(SemanticRule):
-    """Handles: for x in iter:"""
+    """Handles: for x in iter:, for i, x in enumerate(iter):"""
 
     def match(self, stmt, code, vars_, depth):
         return isinstance(stmt, ast.For)
 
     def narrate(self, stmt, code, vars_, depth, depth_delta, func_names, class_names):
-        var_name = self._get_name(stmt.target)
+        target = stmt.target
+        names = [self._get_name(t) for t in target.elts] if isinstance(target, (ast.Tuple, ast.List)) else [self._get_name(target)]
+        vals = ', '.join(self._var_val(vars_, n) for n in names)
         iter_str = self._expr_to_str(stmt.iter)
-        val = self._var_val(vars_, var_name)
+        names_str = ', '.join(names)
+        shown = vals.strip(', ')
+        # Settled values only exist once the iteration has started; on the
+        # loop header before the first iteration, names are simply pending.
+        if not shown or shown == '?' or all(v == '?' for v in [x.strip() for x in vals.split(',')]):
+            narration = f'开始循环：{names_str} 依次取自 {iter_str}'
+        else:
+            narration = f'循环：{names_str} = {shown}（来自 {iter_str}）'
         return ExecutionEvent(
-            event_type='loop', narration=f'循环: {var_name} = {val} (遍历 {iter_str})',
-            semantic_tags=['loop', 'iteration'], target_var=var_name, depth_delta=depth_delta,
+            event_type='loop', narration=narration,
+            semantic_tags=['loop', 'iteration'], target_var=names[0], depth_delta=depth_delta,
         )
 
 
@@ -353,10 +486,12 @@ class PointerMoveRule(SemanticRule):
         attr = stmt.value.attr
         val = self._var_val(vars_, target)
         old_val = self._var_val(vars_, obj_name)
+        # Node objects don't have a readable repr — say it in words instead.
+        shown = '下一个节点' if val.startswith('<') else val
 
         return ExecutionEvent(
             event_type='pointer_move',
-            narration=f'{target} 移动到 .{attr} → {val}',
+            narration=f'{target} 沿着 .{attr} 走到 {shown}',
             semantic_tags=['pointer', 'traversal'],
             target_var=target,
             pointer_move=PointerMove(pointer=target, from_object=old_val, to_object=val, via=attr),
@@ -409,16 +544,28 @@ class ListOpRule(SemanticRule):
         obj = call.func.value.id
         method = call.func.attr
         val = self._var_val(vars_, obj)
+        shown = f' → {val}' if val != '?' else ''
 
         if method == 'append' and call.args:
             arg = self._expr_to_str(call.args[0])
             return ExecutionEvent(
-                event_type='list_op', narration=f'{obj}.append({arg})',
+                event_type='list_op', narration=f'把 {arg} 加进 {obj}{shown}',
                 semantic_tags=['list_mutation', 'append'], target_var=obj,
                 depth_delta=depth_delta,
             )
+        if method == 'pop':
+            return ExecutionEvent(
+                event_type='list_op', narration=f'从 {obj} 弹出末尾{shown}',
+                semantic_tags=['list_mutation'], target_var=obj, depth_delta=depth_delta,
+            )
+        if method in ('sort', 'reverse'):
+            verb = '排序' if method == 'sort' else '反转'
+            return ExecutionEvent(
+                event_type='list_op', narration=f'把 {obj} {verb}{shown}',
+                semantic_tags=['list_mutation'], target_var=obj, depth_delta=depth_delta,
+            )
         return ExecutionEvent(
-            event_type='list_op', narration=f'{obj}.{method}(...)',
+            event_type='list_op', narration=f'对 {obj} 调用 {method}(){shown}',
             semantic_tags=['list_mutation'], target_var=obj, depth_delta=depth_delta,
         )
 
@@ -466,7 +613,18 @@ class FallbackRule(SemanticRule):
         if code.startswith('#'):
             return ExecutionEvent(event_type='comment', narration=code, semantic_tags=[])
         if code.startswith('import ') or code.startswith('from '):
-            return ExecutionEvent(event_type='import', narration=code, semantic_tags=[])
+            return ExecutionEvent(event_type='import', narration=f'导入：{code}', semantic_tags=[])
+        if code.startswith('else'):
+            return ExecutionEvent(event_type='condition', narration='否则（前面的条件不成立时走这里）', semantic_tags=['branch'])
+        if code.startswith('except'):
+            tail = code[len('except'):].strip().rstrip(':').strip()
+            return ExecutionEvent(event_type='condition', narration=f'捕获异常：{tail}' if tail else '捕获异常', semantic_tags=['branch'])
+        if code.startswith('finally'):
+            return ExecutionEvent(event_type='condition', narration='最后无论如何都会执行的收尾', semantic_tags=['branch'])
+        if code.startswith('try'):
+            return ExecutionEvent(event_type='condition', narration='开始尝试执行（出错时转入 except）', semantic_tags=['branch'])
+        if code.startswith('raise '):
+            return ExecutionEvent(event_type='raise', narration=f'主动报错：{code[len("raise "):]}', semantic_tags=['exception'], visual_priority=4)
         return ExecutionEvent(event_type='unknown', narration=code, semantic_tags=[])
 
 
@@ -523,7 +681,8 @@ class SemanticNarrator:
 
     def analyze_step(self, code_line: str, vars_snapshot: Dict[str, Any],
                      depth: int = 0, prev_depth: int = 0,
-                     step_index: int = 0, call_id: int = 0) -> ExecutionEvent:
+                     step_index: int = 0, call_id: int = 0,
+                     return_value: Optional[str] = None) -> ExecutionEvent:
         """Analyze a single execution step and return unified IR."""
         code = (code_line or '').strip()
         depth_delta = depth - prev_depth
@@ -539,6 +698,10 @@ class SemanticNarrator:
             stmt, code, vars_snapshot, depth, depth_delta,
             self._func_names, self._class_names,
         )
+        # The recorder knows what the frame actually handed back — use it
+        # instead of guessing from the return expression.
+        if isinstance(stmt, ast.Return) and return_value is not None:
+            event.narration = f'返回 {return_value}'
         event.step = step_index
         event.depth = depth
         event.call_id = call_id
@@ -556,9 +719,28 @@ class SemanticNarrator:
         return engine.understand(matches, events)
 
     def _parse_stmt(self, code: str) -> Optional[ast.AST]:
+        if not code:
+            return None
         try:
-            return ast.parse(code).body[0] if code else None
+            return ast.parse(code).body[0]
         except SyntaxError:
+            # Branch headers reach us as standalone lines: `else:` / `elif`
+            # cannot parse alone, and `try:` / `except ...:` body lines should
+            # not turn the whole step into an unknown.
+            stripped = code.strip()
+            if stripped.startswith('elif '):
+                try:
+                    return ast.parse('if ' + stripped[len('elif '):] + '\n    pass').body[0]
+                except SyntaxError:
+                    pass
+            if stripped.startswith('try'):
+                return ast.Expr(value=ast.Name(id='try', ctx=ast.Load()))
+            elif stripped.startswith('else'):
+                return ast.Expr(value=ast.Name(id='else', ctx=ast.Load()))
+            elif stripped.startswith('except'):
+                return ast.Expr(value=ast.Name(id='except', ctx=ast.Load()))
+            elif stripped.startswith('finally'):
+                return ast.Expr(value=ast.Name(id='finally', ctx=ast.Load()))
             try:
                 return ast.parse(code + '\n    pass').body[0]
             except SyntaxError:
