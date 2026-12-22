@@ -180,7 +180,7 @@ onUnmounted(() => window.removeEventListener('keydown', onKeydown))
       </div>
 
       <div class="panels">
-        <InsightPanel v-if="!store.hasResults && !store.loading" />
+        <InsightPanel v-if="!store.hasResults && !store.loading" @rerun="runAnalysis" />
         <AnalysisPanel v-if="store.activeTab === 'analysis' && store.hasResults" @rerun="runAnalysis" />
         <RuntimeReplayPanel v-if="store.activeTab === 'replay' && store.hasResults" />
       </div>

@@ -90,7 +90,6 @@ watch(() => store.highlightedLine, (line) => {
       <span class="editor-title">代码输入</span>
       <select v-model="store.language" class="lang-select">
         <option value="python">Python</option>
-        <option value="javascript">JavaScript</option>
       </select>
     </div>
     <div ref="editorContainer" class="editor-container"></div>

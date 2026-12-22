@@ -18,6 +18,8 @@ export interface InsightInput {
   name: string
   value: unknown
   has_default: boolean
+  kind?: string
+  source?: 'default' | 'inferred' | 'override' | 'needed' | string
 }
 
 export interface ExecutionErrorInfo {
@@ -38,6 +40,7 @@ export interface InsightResponse {
   error_type?: string
   session_id?: string
   inputs?: InsightInput[]
+  needed_inputs?: InsightInput[]
   result: any
   func_name: string
   execution_error?: ExecutionErrorInfo

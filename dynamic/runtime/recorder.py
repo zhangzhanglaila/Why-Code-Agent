@@ -87,6 +87,12 @@ class ExecutionTimeline:
     error: Optional[dict] = None
     # Why recording stopped early: None, 'steps' or 'time' (runaway loops).
     limit_reason: Optional[str] = None
+    # The call the timeline recorded: entry name, actual argument values,
+    # and how each argument was chosen (default/inferred/override).
+    entry_name: str = ""
+    call_args: Dict[str, Any] = field(default_factory=dict)
+    arg_kinds: Dict[str, str] = field(default_factory=dict)
+    arg_sources: Dict[str, str] = field(default_factory=dict)
 
     def get_variable_history(self, var_name: str) -> List[Tuple[int, Any]]:
         """Get the history of a variable across all steps (post-step values)."""

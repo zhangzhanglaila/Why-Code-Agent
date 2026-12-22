@@ -59,6 +59,10 @@ def extract_func_name(code: str, func_name: str) -> str:
     The interesting entry point is the one nobody else calls — when several
     qualify (or none do, e.g. mutual recursion), take the last definition:
     Python convention puts main at the bottom.
+
+    When there is no top-level function at all but there is a class with
+    methods (e.g. `class Stack: def push`), the last public method of the
+    last class is chosen and returned as `ClassName.method`.
     """
     if func_name:
         return func_name
@@ -67,15 +71,23 @@ def extract_func_name(code: str, func_name: str) -> str:
     except SyntaxError:
         return ""
     funcs = [node for node in tree.body if isinstance(node, ast.FunctionDef)]
-    if not funcs:
-        return ""
-    called = set()
-    for f in funcs:
-        for node in ast.walk(f):
-            if isinstance(node, ast.Call) and isinstance(node.func, ast.Name):
-                called.add(node.func.id)
-    entries = [f for f in funcs if f.name not in called]
-    return (entries or funcs)[-1].name
+    if funcs:
+        called = set()
+        for f in funcs:
+            for node in ast.walk(f):
+                if isinstance(node, ast.Call) and isinstance(node.func, ast.Name):
+                    called.add(node.func.id)
+        entries = [f for f in funcs if f.name not in called]
+        return (entries or funcs)[-1].name
+    classes = [node for node in tree.body if isinstance(node, ast.ClassDef)]
+    for cls in reversed(classes):
+        methods = [
+            m for m in cls.body
+            if isinstance(m, ast.FunctionDef) and not m.name.startswith("__")
+        ]
+        if methods:
+            return f"{cls.name}.{methods[-1].name}"
+    return ""
 
 
 def has_top_level_executable_code(code: str) -> bool:

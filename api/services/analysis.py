@@ -8,6 +8,7 @@ Dynamic = engine (pure computation)
 from __future__ import annotations
 import ast
 import inspect
+import json
 import os
 import sys
 import tempfile
@@ -30,15 +31,64 @@ EXECUTION_STEP_LIMIT = 2000
 EXECUTION_TIME_LIMIT = 2.0
 
 
+class NeedsInputError(ValueError):
+    """The function has required parameters we cannot guess.
+
+    Carries the parameter names so the UI can ask the user to fill them in.
+    """
+
+    def __init__(self, params: list, message: str):
+        super().__init__(message)
+        self.params = params
+
+
+def _resolve_entrypoint(module: Any, func_name: str) -> Tuple[Any, str]:
+    """Resolve func_name to a callable: a top-level function or
+    `ClassName.method` (a bound method on a freshly constructed instance).
+
+    Returns (callable_or_None, resolved_name).
+    """
+    if "." in func_name:
+        class_name, _, method_name = func_name.partition(".")
+        cls = getattr(module, class_name, None)
+        if isinstance(cls, type):
+            instance = None
+            try:
+                instance = cls()
+            except Exception:
+                instance = None
+            if instance is None:
+                try:
+                    init = cls.__init__
+                    init_args, init_meta = infer_args(init, "", func_name=f"{class_name}.__init__")
+                    if init_meta.get("unknown"):
+                        raise TypeError("需要参数")
+                    instance = cls(*init_args)
+                except Exception:
+                    raise ValueError(
+                        f"自动创建不了 {class_name} 的实例（它的 __init__ 需要参数），"
+                        f"所以没法分析它的方法 {method_name}。"
+                    ) from None
+            method = getattr(instance, method_name, None)
+            if method is None or not callable(method):
+                return None, func_name
+            return method, func_name
+    func = getattr(module, func_name, None)
+    return func, func_name
+
+
 def prepare_execution(
     code: str, func_name: str = "", language: str = "python",
     arg_overrides: Optional[Dict[str, Any]] = None,
+    analysed_func_name: Optional[str] = None,
 ) -> Tuple[Any, Any, ExecutionTimeline, Any, Optional[str]]:
     """Common execution pipeline: extract func → import → infer args → record.
 
     Returns (module, func, timeline, result, func_file).
     Caller must clean up func_file.
     """
+    if (language or "python") not in ("python", ""):
+        raise ValueError(f"目前只能运行和分析 Python 代码，暂不支持 {language}。")
     code, func_name, wrapped_script = normalize_code_entrypoint(code, func_name)
     try:
         ast.parse(code)
@@ -55,30 +105,59 @@ def prepare_execution(
         line = _user_frame_line(e, None)
         where = f"第 {line} 行" if line else "函数外面"
         raise ValueError(f"代码{where}运行出错：{type(e).__name__}: {e}") from None
-    func = getattr(module, func_name, None)
-    if func is None:
-        raise ValueError(f"Function '{func_name}' was not found as a top-level function in the submitted code.")
-    if not inspect.isfunction(func) or getattr(func, "__module__", None) != module.__name__:
-        raise ValueError(f"'{func_name}' is not a user-defined top-level function. Select or define a top-level function to analyze.")
-    func_file = os.path.abspath(func.__code__.co_filename)
 
-    inferred_args, arg_meta = infer_args(func, code)
-    if arg_overrides:
-        # Apply by parameter name, in the same order infer_args built them.
-        names = [
-            p for p in inspect.signature(func).parameters
-            if p not in ("self", "cls")
-        ]
-        args_list = list(inferred_args)
-        for i, name in enumerate(names):
-            if name in arg_overrides:
-                args_list[i] = arg_overrides[name]
-        inferred_args = tuple(args_list)
+    func, resolved_name = _resolve_entrypoint(module, func_name)
+    if func is None:
+        raise ValueError(
+            f"Function '{func_name}' was not found as a top-level function in the submitted code."
+        )
+    if callable(func) and not (inspect.isfunction(func) or inspect.ismethod(func)):
+        raise ValueError(
+            f"'{func_name}' is not a user-defined top-level function. Select or define a top-level function to analyze."
+        )
+    target = getattr(func, "__func__", func)
+    if getattr(target, "__module__", None) != module.__name__:
+        raise ValueError(
+            f"'{func_name}' is not a user-defined top-level function. Select or define a top-level function to analyze."
+        )
+    func_file = os.path.abspath(target.__code__.co_filename)
+
+    inferred_args, arg_meta = infer_args(func, code, func_name=resolved_name)
+    param_names = [
+        p for p in inspect.signature(func).parameters
+        if p not in ("self", "cls")
+    ]
+    args_list = list(inferred_args)
+    unknown = list(arg_meta.get("unknown") or [])
+    missing = [p for p in unknown if not (arg_overrides and p in arg_overrides)]
+    if missing:
+        raise NeedsInputError(
+            missing,
+            "不知道该给参数 "
+            + "、".join(missing)
+            + " 传什么值 —— 请在下面的输入框里填上它的值，再重新运行。",
+        )
+    sources = {}
+    for i, name in enumerate(param_names):
+        if arg_overrides and name in arg_overrides:
+            args_list[i] = arg_overrides[name]
+            sources[name] = "override"
+        elif name in unknown:
+            sources[name] = "override"
+        elif name in (arg_meta.get("classifications") or {}) and arg_meta["classifications"][name] == "default":
+            sources[name] = "default"
+        else:
+            sources[name] = "inferred"
+    inferred_args = tuple(args_list)
     result, timeline = record_function(
         func, *inferred_args, target_files={func_file},
         max_steps=EXECUTION_STEP_LIMIT, time_limit=EXECUTION_TIME_LIMIT,
         capture_exceptions=True,
     )
+    timeline.entry_name = resolved_name
+    timeline.call_args = {name: _jsonable(val) for name, val in zip(param_names, args_list)}
+    timeline.arg_kinds = dict(arg_meta.get("classifications") or {})
+    timeline.arg_sources = sources
     if wrapped_script:
         for step in timeline.steps:
             if getattr(step, "line_number", 0) > 1:
@@ -88,6 +167,34 @@ def prepare_execution(
             timeline.error["line"] = max(1, timeline.error["line"] - 1)
 
     return module, func, timeline, result, func_file
+
+
+def _signature_of_entrypoint(code: str, func_name: str) -> list:
+    """Parameter list of the entry function, for the 'needs input' form."""
+    try:
+        tree = ast.parse(code)
+    except SyntaxError:
+        return []
+    target = func_name
+    class_name = ""
+    if "." in target:
+        class_name, _, target = target.rpartition(".")
+    if not target:
+        return []
+    for node in ast.walk(tree):
+        if not (isinstance(node, ast.FunctionDef) and node.name == target):
+            continue
+        if class_name:
+            owner = [p for p in ast.walk(tree) if isinstance(p, ast.ClassDef) and p.name == class_name]
+            if not owner or node not in owner[0].body:
+                continue
+        names = [a.arg for a in node.args.args if a.arg not in ("self", "cls")]
+        defaults = {a.arg for a in node.args.defaults[-len(names):]} if node.args.defaults else set()
+        return [
+            {"name": n, "value": None, "has_default": n in defaults, "kind": "unknown", "source": "needed"}
+            for n in names
+        ]
+    return []
 
 
 def _user_frame_line(exc: BaseException, func_file: Optional[str]) -> Optional[int]:
@@ -101,6 +208,17 @@ def _user_frame_line(exc: BaseException, func_file: Optional[str]) -> Optional[i
             line = tb.tb_lineno
         tb = tb.tb_next
     return line
+
+
+def _jsonable(val: Any) -> Any:
+    """Keep simple values as-is for JSON responses; render the rest."""
+    if isinstance(val, (str, int, float, bool, type(None), list, dict)):
+        try:
+            json.dumps(val)
+            return val
+        except (TypeError, ValueError):
+            pass
+    return repr(val)
 
 
 def _display_file(file_path: str) -> str:
@@ -259,11 +377,13 @@ def _build_insight_from_timeline(
         "inputs": [
             {
                 "name": p,
-                "value": (arg_overrides or {}).get(
+                "value": timeline.call_args.get(
                     p,
                     sig.parameters[p].default if sig.parameters[p].default is not inspect.Parameter.empty else None,
                 ),
                 "has_default": sig.parameters[p].default is not inspect.Parameter.empty,
+                "kind": timeline.arg_kinds.get(p, ""),
+                "source": timeline.arg_sources.get(p, ""),
             }
             for p in sig.parameters if p not in ("self", "cls")
         ],
@@ -299,6 +419,25 @@ def build_insight_response(
         module, func, timeline, result, func_file = prepare_execution(
             code, func_name, language, arg_overrides=arg_overrides,
         )
+    except NeedsInputError as e:
+        sig = _signature_of_entrypoint(code, func_name)
+        return {
+            "success": False,
+            "error": str(e),
+            "error_type": "NeedsInputError",
+            "needed_inputs": [
+                {
+                    "name": name,
+                    "value": None,
+                    "has_default": False,
+                    "kind": "unknown",
+                    "source": "needed",
+                }
+                for name in e.params
+            ],
+            "inputs": sig,
+            "traceback": traceback.format_exc(),
+        }
     except Exception as e:
         return {"success": False, "error": str(e), "error_type": type(e).__name__, "traceback": traceback.format_exc()}
 
