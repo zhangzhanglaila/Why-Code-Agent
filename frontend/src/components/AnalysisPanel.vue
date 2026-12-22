@@ -41,12 +41,30 @@ function rerunWithInputs() {
 
 const resultPreview = computed(() => {
   const raw = store.insightResult?.result
+  if (raw == null) {
+    if (store.insightResult?.execution_error) return '没有跑完，所以没有返回值'
+    if (store.insightResult?.limit) return '被叫停了，没有返回值'
+    return '无返回值'
+  }
   // Backend wraps results as {value, type} — show the value, not the wrapper.
   const value = raw != null && typeof raw === 'object' && 'value' in raw ? raw.value : raw
   if (value == null) return '无返回值'
   const text = typeof value === 'string' ? value : JSON.stringify(value)
   return text.length > 180 ? `${text.slice(0, 180)}...` : text
 })
+
+const executionError = computed(() => store.insightResult?.execution_error || null)
+const runLimit = computed(() => store.insightResult?.limit || null)
+const errorLine = computed(() => executionError.value?.line || null)
+
+function jumpToErrorStep() {
+  const step = executionError.value?.step
+  if (step != null) jumpToStep(step)
+}
+
+function jumpToLimitEnd() {
+  jumpToStep(model.steps.value[model.steps.value.length - 1]?.index)
+}
 
 const inputVars = computed(() => {
   return model.variableRoles.value
@@ -114,6 +132,21 @@ function jumpToReplay() {
 
 <template>
   <div class="understanding-panel">
+    <section v-if="executionError" class="run-alert error">
+      <strong>第 {{ executionError.line || '?' }} 行出错了</strong>
+      <span>
+        代码跑到这里抛出了一个错误：{{ executionError.type }}
+        <template v-if="executionError.message"> —— {{ executionError.message }}</template>。
+        下面的过程只到出错前为止。
+      </span>
+      <button v-if="executionError.step != null" class="alert-link" @click="jumpToErrorStep">看这一步 →</button>
+    </section>
+    <section v-else-if="runLimit" class="run-alert warn">
+      <strong>这次运行被叫停了</strong>
+      <span>{{ runLimit.message }}</span>
+      <button class="alert-link" @click="jumpToLimitEnd">看最后一步 →</button>
+    </section>
+
     <section class="hero">
       <div class="hero-main">
         <span class="eyebrow">一眼看懂</span>
@@ -215,12 +248,12 @@ function jumpToReplay() {
           v-for="item in lineExplanations"
           :key="item.line"
           class="line-row"
-          :class="{ executed: item.executed }"
+          :class="{ executed: item.executed, errored: item.line === errorLine }"
           @click="jumpToStep(item.firstStep)"
         >
           <span class="line-no">L{{ item.line }}</span>
           <code>{{ item.code }}</code>
-          <span class="line-state">{{ item.executed ? `${item.count} 次` : '未执行' }}</span>
+          <span class="line-state">{{ item.line === errorLine ? '出错' : item.executed ? `${item.count} 次` : '未执行' }}</span>
           <strong>{{ item.title }}</strong>
           <p>{{ item.explanation }}</p>
           <em v-if="item.reads.length || item.writes.length">
@@ -441,6 +474,41 @@ h2 {
   line-height: 1.5;
 }
 
+.run-alert {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 8px;
+  padding: 12px 16px;
+  border-radius: 8px;
+  border: 1px solid #fca5a5;
+  background: #fef2f2;
+  color: #991b1b;
+  font-size: 14px;
+  line-height: 1.5;
+}
+
+.run-alert.warn {
+  border-color: #fcd34d;
+  background: #fffbeb;
+  color: #92400e;
+}
+
+.run-alert span {
+  flex: 1 1 320px;
+  min-width: 0;
+}
+
+.alert-link {
+  flex: 0 0 auto;
+  border: none;
+  background: none;
+  color: var(--primary);
+  font-weight: 700;
+  cursor: pointer;
+  padding: 0;
+}
+
 .flow-board {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
@@ -583,6 +651,15 @@ h3 {
 
 .line-row.executed {
   background: #f0fdf4;
+}
+
+.line-row.errored {
+  background: #fef2f2;
+}
+
+.line-row.errored .line-state {
+  background: #fecaca;
+  color: #991b1b;
 }
 
 .line-row:hover {

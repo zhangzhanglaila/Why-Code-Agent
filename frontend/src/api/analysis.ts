@@ -20,6 +20,18 @@ export interface InsightInput {
   has_default: boolean
 }
 
+export interface ExecutionErrorInfo {
+  type: string
+  message: string
+  line: number | null
+  step: number | null
+}
+
+export interface LimitInfo {
+  reason: 'steps' | 'time'
+  message: string
+}
+
 export interface InsightResponse {
   success?: boolean
   error?: string
@@ -28,6 +40,8 @@ export interface InsightResponse {
   inputs?: InsightInput[]
   result: any
   func_name: string
+  execution_error?: ExecutionErrorInfo
+  limit?: LimitInfo
   insight: {
     one_liner: string
     algorithm_type: string

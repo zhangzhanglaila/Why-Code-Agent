@@ -26,19 +26,65 @@ class FailureAttribution:
     """Analyzes execution timeline to detect WHY something went wrong."""
 
     @staticmethod
-    def analyze(steps: List[Dict[str, Any]]) -> dict:
-        if not steps:
+    def analyze(steps: List[Dict[str, Any]], error: dict | None = None,
+                limit_reason: str | None = None) -> dict:
+        if not steps and not error:
             return {'success': False, 'error': 'No steps to analyze'}
 
         findings = []
         severity = 'healthy'
+        error_step = None
+        if error and error.get('step') is not None:
+            error_step = error['step']
+
+        # 0. The recorded code raised. Report it in plain words at the exact
+        # line instead of letting the generic heuristics below guess.
+        if error:
+            severity = _worse(severity, 'critical')
+            kind = error.get('type') or 'Error'
+            msg = error.get('message') or ''
+            line = error.get('line')
+            where = f'第 {line} 行' if line else '某一行'
+            findings.append({
+                'type': 'exception',
+                'severity': 'critical',
+                'title': f'{where}出错了',
+                'description': f'跑到{where}时，代码自己抛出了一个错误：{kind}'
+                               + (f' —— {msg}' if msg else '') + '。',
+                'steps': [error_step] if error_step is not None else [],
+                'suggestion': '看这一行（以及它用到的变量）当时的值，通常就能发现哪里不对。',
+            })
+
+        if limit_reason:
+            severity = _worse(severity, 'error')
+            if limit_reason == 'time':
+                findings.append({
+                    'type': 'infinite_loop',
+                    'severity': 'error',
+                    'title': '跑得太久，被叫停了',
+                    'description': '代码跑了很久还没结束，很可能是循环停不下来（或者要算的东西太多）。'
+                                   '这里只显示前面跑到的部分。',
+                    'steps': list(range(max(0, len(steps) - 10), len(steps))),
+                    'suggestion': '检查循环的结束条件，确认循环真的在往前走。',
+                })
+            else:
+                findings.append({
+                    'type': 'infinite_loop',
+                    'severity': 'error',
+                    'title': '步数多到不像话，被叫停了',
+                    'description': '执行步数超过了上限，像是循环停不下来，这里只显示前面跑到的部分。',
+                    'steps': list(range(max(0, len(steps) - 10), len(steps))),
+                    'suggestion': '检查循环的结束条件，确认循环真的在往前走。',
+                })
 
         # A run that ends in a return statement CANNOT contain an unterminated
         # dead loop — it came back. Only runs that end mid-execution (timeout,
         # kill, endless script) qualify for stall detection. Without this,
         # the quiet wind-down steps before a normal return get flagged.
-        last_code = (steps[-1].get('code') or '').strip()
-        ended_normally = last_code.startswith('return')
+        last_code = (steps[-1].get('code') or '').strip() if steps else ''
+        ended_normally = last_code.startswith('return') or error_step is not None
+        if limit_reason:
+            ended_normally = True  # already explained above
 
         # 1. Detect infinite loops. A dead loop means the SAME frame spins in
         # place: consecutive steps with an unchanged variable state and no

@@ -35,7 +35,7 @@ OUTPUT_DIR = os.path.join(PROJECT_ROOT, "output")
 # ── Routes ───────────────────────────────────────────────────────
 
 @router.post("/api/analyze")
-async def analyze(req: AnalyzeRequest):
+def analyze(req: AnalyzeRequest):
     """Full causal analysis of code."""
     tmp_path = None
     try:
@@ -93,13 +93,13 @@ async def analyze(req: AnalyzeRequest):
 
 
 @router.post("/api/insight")
-async def get_insight(req: InsightRequest, container: AppContainer = Depends(get_container)):
+def get_insight(req: InsightRequest, container: AppContainer = Depends(get_container)):
     """Get cognitive-level insight for code."""
     return container.analysis_service.build_insight_response(req.code, req.func_name, req.language, req.arg_overrides)
 
 
 @router.post("/api/ds-viz")
-async def ds_viz(req: DSVizRequest):
+def ds_viz(req: DSVizRequest):
     """Data structure visualization."""
     func_file = None
     try:
@@ -173,7 +173,7 @@ async def ds_viz(req: DSVizRequest):
 
 
 @router.post("/api/run")
-async def run_code(req: RunRequest):
+def run_code(req: RunRequest):
     """Run code and return result."""
     from api.sandbox import run_sandboxed
     try:
@@ -184,7 +184,7 @@ async def run_code(req: RunRequest):
 
 
 @router.post("/api/explain")
-async def explain(req: ExplainRequest):
+def explain(req: ExplainRequest):
     """Generate explanation for code."""
     func_file = None
     try:
@@ -205,7 +205,7 @@ async def explain(req: ExplainRequest):
 
 
 @router.post("/api/explain_steps")
-async def explain_steps(req: ExplainStepsRequest):
+def explain_steps(req: ExplainStepsRequest):
     """Generate step-by-step explanations."""
     func_file = None
     try:
@@ -246,7 +246,7 @@ async def explain_steps(req: ExplainStepsRequest):
 
 
 @router.post("/api/explain_step_focus")
-async def explain_step_focus(req: ExplainStepFocusRequest):
+def explain_step_focus(req: ExplainStepFocusRequest):
     """Focused explanation for a specific step."""
     try:
         cached = cache_get(req.session_id)
@@ -269,7 +269,7 @@ async def explain_step_focus(req: ExplainStepFocusRequest):
 
 
 @router.post("/api/pattern_narrative")
-async def pattern_narrative(req: PatternNarrativeRequest):
+def pattern_narrative(req: PatternNarrativeRequest):
     """Detect and narrate algorithmic patterns."""
     func_file = None
     try:
@@ -296,7 +296,7 @@ async def pattern_narrative(req: PatternNarrativeRequest):
 
 
 @router.post("/api/subproblem_graph")
-async def subproblem_graph(req: SubproblemGraphRequest):
+def subproblem_graph(req: SubproblemGraphRequest):
     """Build subproblem dependency graph."""
     func_file = None
     try:
@@ -320,12 +320,12 @@ async def subproblem_graph(req: SubproblemGraphRequest):
 
 
 @router.get("/api/health")
-async def health():
+def health():
     return {"status": "ok", "version": "2.0"}
 
 
 @router.post("/api/analyze_full")
-async def analyze_full(req: AnalyzeFullRequest, container: AppContainer = Depends(get_container)):
+def analyze_full(req: AnalyzeFullRequest, container: AppContainer = Depends(get_container)):
     """Unified analysis endpoint — returns everything in one clean response."""
     func_file = None
     try:

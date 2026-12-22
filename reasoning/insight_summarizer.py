@@ -443,6 +443,23 @@ def _generate_level_explanations(
 
 # ── Public API ───────────────────────────────────────────────────────
 
+def _abnormal_one_liner(timeline: ExecutionTimeline, func_name: str) -> Optional[str]:
+    """Plain-language headline for a run that raised or was cut off.
+
+    Returns None for normal runs."""
+    name = f"{func_name}()" if func_name else "这段代码"
+    error = getattr(timeline, "error", None)
+    if error:
+        where = f"第 {error.get('line')} 行" if error.get("line") else "某一行"
+        msg = error.get("message") or ""
+        detail = f"{error.get('type', '错误')}" + (f": {msg}" if msg else "")
+        return f"{name} 在{where}出错了 —— {detail}。"
+    if getattr(timeline, "limit_reason", None):
+        kind = "跑得太久" if timeline.limit_reason == "time" else "步数太多"
+        return f"{name} {kind}还没结束，被叫停了（可能是循环停不下来）。"
+    return None
+
+
 def summarize_insight(
     timeline: ExecutionTimeline,
     result: Any,
@@ -451,13 +468,18 @@ def summarize_insight(
     """Produce cognitive-level insight from execution timeline."""
     patterns = _detect_patterns(timeline, result)
     phases = _compress_phases(timeline)
-    one_liner = _generate_insight(timeline, result, func_name, patterns, phases)
+    abnormal = _abnormal_one_liner(timeline, func_name)
+    one_liner = abnormal or _generate_insight(timeline, result, func_name, patterns, phases)
     levels = _generate_level_explanations(timeline, result, func_name, patterns, phases)
 
     # Determine algorithm type
     algo_type = "general"
     pattern_names = {p.name for p in patterns}
-    if "memoization" in pattern_names:
+    if getattr(timeline, "error", None):
+        algo_type = "error"
+    elif getattr(timeline, "limit_reason", None):
+        algo_type = "interrupted"
+    elif "memoization" in pattern_names:
         algo_type = "dynamic_programming"
     elif "accumulation" in pattern_names and "selection" in pattern_names:
         algo_type = "filter_accumulate"

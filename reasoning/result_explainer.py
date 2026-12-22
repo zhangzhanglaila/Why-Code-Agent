@@ -35,6 +35,21 @@ def explain_result(
     if not steps:
         return {"summary": f"Result: {result_repr}", "lineage": []}
 
+    # A run that raised or was cut off has no result to explain — say that
+    # plainly instead of describing a None the code never returned.
+    from reasoning.insight_summarizer import _abnormal_one_liner
+    abnormal = _abnormal_one_liner(timeline, func_name)
+    if abnormal:
+        return {
+            "summary": abnormal,
+            "result_value": None,
+            "func_name": func_name,
+            "lineage": [],
+            "critical_path": [],
+            "total_steps": len(steps),
+            "critical_steps": 0,
+        }
+
     # Find the return step
     return_step = None
     for step in reversed(steps):

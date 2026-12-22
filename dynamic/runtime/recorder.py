@@ -14,6 +14,7 @@ import linecache
 import sys
 import os
 import json
+import time
 from dataclasses import dataclass, field
 from typing import Any, Callable, Dict, List, Optional, Set, Tuple
 
@@ -81,6 +82,11 @@ class ExecutionTimeline:
     return_bindings: List[ReturnBinding] = field(default_factory=list)
     frame_contexts: Dict[int, FrameContext] = field(default_factory=dict)  # call_id → FrameContext
     data_dependencies: List[DataDependency] = field(default_factory=list)  # RAW edges
+    # What went wrong when the recorded function raised (filled by
+    # record_function). Plain dict: {type, message, line, step}.
+    error: Optional[dict] = None
+    # Why recording stopped early: None, 'steps' or 'time' (runaway loops).
+    limit_reason: Optional[str] = None
 
     def get_variable_history(self, var_name: str) -> List[Tuple[int, Any]]:
         """Get the history of a variable across all steps (post-step values)."""
@@ -459,11 +465,21 @@ class StateRecorder:
         track_types: Optional[Set[str]] = None,
         max_value_len: int = 200,
         skip_private: bool = True,
+        max_steps: Optional[int] = None,
+        time_limit: Optional[float] = None,
     ):
         self.target_files = target_files
         self.track_types = track_types  # e.g. {"list", "dict", "MyClass"}
         self.max_value_len = max_value_len
         self.skip_private = skip_private
+        # Runaway protection: stop recording (and abort the call) when a
+        # submission would produce more steps than anyone can replay, or run
+        # longer than a page load can wait.
+        self.max_steps = max_steps
+        self.time_limit = time_limit
+        self._limit_reason: Optional[str] = None
+        self._deadline: Optional[float] = None
+        self._last_step: ExecutionStep | None = None
 
         self._steps: List[ExecutionStep] = []
         # Per-frame state: line events fire BEFORE a line runs, so a diff
@@ -530,6 +546,9 @@ class StateRecorder:
         self._prev_indent = 0
         self._data_dependencies = []
         self._last_write_by_var = {}
+        self._limit_reason = None
+        self._deadline = (time.monotonic() + self.time_limit) if self.time_limit else None
+        self._last_step = None
         sys.settrace(self._trace)
 
     def stop(self) -> None:
@@ -554,6 +573,7 @@ class StateRecorder:
             return_bindings=list(self._return_bindings),
             frame_contexts=dict(self._frame_contexts),
             data_dependencies=list(self._data_dependencies),
+            limit_reason=self._limit_reason,
         )
 
     def _should_trace(self, file_path: str) -> bool:
@@ -568,8 +588,16 @@ class StateRecorder:
         return file_path in self.target_files
 
     def _trace(self, frame, event, arg):
+        # Once a limit fired, keep aborting: a bare `except:` in the user's
+        # code may swallow the first raise, and the loop must not resume.
+        if self._limit_reason is not None:
+            raise _RecordingLimitReached(self._limit_reason)
         if not self._active:
             return None
+
+        if self._deadline is not None and time.monotonic() > self._deadline:
+            self._limit_reason = 'time'
+            raise _RecordingLimitReached('time')
 
         file_path = os.path.abspath(frame.f_code.co_filename)
         if not self._should_trace(file_path):
@@ -757,6 +785,12 @@ class StateRecorder:
 
         # Resolve this frame's call id up front — per-frame diffing is keyed by it
         current_call_id = self._frame_to_call_id.get(id(frame), self._call_stack[-1] if self._call_stack else 0)
+
+        # Step cap: a recorded run beyond this many lines is not replayable
+        # anyway — stop and report the truncation instead of hanging.
+        if self.max_steps is not None and self._step_index >= self.max_steps:
+            self._limit_reason = 'steps'
+            raise _RecordingLimitReached('steps')
 
         # Capture locals
         current_snapshots: Dict[str, VariableSnapshot] = {}
@@ -1071,23 +1105,101 @@ class StateRecorder:
         return alias_groups
 
 
+class _RecordingLimitReached(BaseException):
+    """Raised inside the trace hook to abort a runaway recorded call.
+
+    BaseException (not Exception) so `except Exception` in user code cannot
+    swallow it; if a bare `except:` does, the hook raises again on the next
+    line event.
+    """
+
+    def __init__(self, reason: str):
+        super().__init__(reason)
+        self.reason = reason
+
+
 def record_function(
     func: Callable,
     *args,
     target_files: Optional[Set[str]] = None,
+    max_steps: Optional[int] = None,
+    time_limit: Optional[float] = None,
+    capture_exceptions: bool = False,
     **kwargs,
 ) -> Tuple[Any, ExecutionTimeline]:
-    """Run function, return (result, timeline)."""
-    recorder = StateRecorder(target_files=target_files)
+    """Run function, return (result, timeline).
+
+    max_steps / time_limit bound the recording so a runaway submission
+    cannot hang the caller: the call is aborted and the partial timeline is
+    returned with `timeline.limit_reason` set ('steps' or 'time').
+
+    capture_exceptions: when True, an exception raised by the function does
+    not escape — the partial timeline is returned with `timeline.error` set
+    so the failure can still be replayed and explained.
+    """
+    recorder = StateRecorder(
+        target_files=target_files, max_steps=max_steps, time_limit=time_limit,
+    )
     recorder.start()
     result = None
     exc = None
+    limit_hit = False
     try:
         result = func(*args, **kwargs)
+    except _RecordingLimitReached:
+        limit_hit = True
     except Exception as e:
         exc = e
     finally:
         recorder.stop()
-    if exc:
-        raise exc
-    return result, recorder.get_timeline()
+    timeline = recorder.get_timeline()
+    if exc is not None:
+        timeline.error = _describe_exception(exc, timeline, target_files)
+        if not capture_exceptions:
+            raise exc
+        return None, timeline
+    if limit_hit:
+        return None, timeline
+    return result, timeline
+
+
+def _describe_exception(exc: BaseException, timeline: ExecutionTimeline,
+                        target_files: Optional[Set[str]]) -> dict:
+    """Locate an escaped exception in the partial timeline.
+
+    Walks the traceback to the innermost frame belonging to the recorded
+    code and matches it to the last timeline step on that line.
+    """
+    user_files: Set[str] = set()
+    if target_files:
+        user_files = {os.path.abspath(f) for f in target_files}
+    else:
+        user_files = {os.path.abspath(s.file_path) for s in timeline.steps}
+
+    tb_frames = []
+    tb = exc.__traceback__
+    while tb is not None:
+        tb_frames.append((os.path.abspath(tb.tb_frame.f_code.co_filename), tb.tb_lineno))
+        tb = tb.tb_next
+
+    line = None
+    for filename, lineno in reversed(tb_frames):
+        if filename in user_files:
+            line = lineno
+            break
+    if line is None and tb_frames:
+        line = tb_frames[-1][1]
+
+    step_index = None
+    if line is not None:
+        for step in reversed(timeline.steps):
+            if step.line_number == line:
+                step_index = step.step_index
+                break
+
+    return {
+        "type": type(exc).__name__,
+        "message": str(exc),
+        "line": line,
+        "step": step_index,
+    }

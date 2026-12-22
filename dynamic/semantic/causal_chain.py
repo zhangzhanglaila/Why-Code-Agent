@@ -188,10 +188,48 @@ class CausalChainEngine:
         return chain
 
     @staticmethod
-    def detect_failure_point(steps: List[Dict[str, Any]]) -> Optional[dict]:
+    def detect_failure_point(steps: List[Dict[str, Any]],
+                             error: Optional[dict] = None,
+                             limit_reason: Optional[str] = None) -> Optional[dict]:
         """Detect the failure point in execution."""
         if not steps:
             return None
+
+        # A real exception the recorder caught is authoritative: report the
+        # exact line that raised, not a guess from the last few lines.
+        if error:
+            step = None
+            if error.get('step') is not None:
+                for s in steps:
+                    if s.get('index') == error['step']:
+                        step = s
+                        break
+            if step is None and error.get('line') is not None:
+                for s in reversed(steps):
+                    if s.get('line') == error['line']:
+                        step = s
+                        break
+            if step is None:
+                step = steps[-1]
+            return {
+                'type': 'exception', 'step': step.get('index', 0),
+                'code': step.get('code', ''), 'line': step.get('line', error.get('line', 0)),
+                'error_type': error.get('type', 'Error'),
+                'message': error.get('message', ''),
+                'vars': list((step.get('vars') or {}).keys()),
+                'ast_reads': step.get('ast_reads', []),
+            }
+
+        if limit_reason:
+            last_step = steps[-1]
+            return {
+                'type': 'limit', 'reason': limit_reason,
+                'step': last_step.get('index', 0),
+                'code': last_step.get('code', ''),
+                'line': last_step.get('line', 0),
+                'vars': list((last_step.get('vars') or {}).keys()),
+                'ast_reads': last_step.get('ast_reads', []),
+            }
 
         last_step = steps[-1]
         code = last_step.get('code', '')
@@ -218,7 +256,9 @@ class CausalChainEngine:
         }
 
     @staticmethod
-    def analyze(steps: List[Dict[str, Any]], focus_var: str = '', block_meta: dict = None) -> dict:
+    def analyze(steps: List[Dict[str, Any]], focus_var: str = '', block_meta: dict = None,
+                error: Optional[dict] = None,
+                limit_reason: Optional[str] = None) -> dict:
         """Full causal chain analysis with SSA versioning."""
         if not steps:
             return {'success': False, 'error': 'No steps to analyze'}
@@ -226,7 +266,9 @@ class CausalChainEngine:
         dep_graph = CausalChainEngine.build_dependency_graph(steps, block_meta=block_meta)
         edges = dep_graph.get('edges', [])
 
-        failure = CausalChainEngine.detect_failure_point(steps)
+        failure = CausalChainEngine.detect_failure_point(
+            steps, error=error, limit_reason=limit_reason,
+        )
         if not failure:
             return {'success': False, 'error': 'Could not detect failure point'}
 
@@ -237,6 +279,12 @@ class CausalChainEngine:
             # `return memo` should trace memo, not whatever key happens to be
             # last in the locals dict.
             target_var = failure['ast_reads'][-1]
+        elif failure.get('type') == 'limit':
+            # The loop never finished — there is no meaningful final variable
+            # to trace; the sentences explain the stop directly.
+            target_var = ''
+        elif failure.get('type') == 'exception' and failure.get('ast_reads'):
+            target_var = failure['ast_reads'][-1]
         elif failure.get('vars'):
             target_var = failure['vars'][-1]
         else:
@@ -246,13 +294,17 @@ class CausalChainEngine:
                     recent_vars[v] = recent_vars.get(v, 0) + 1
             if recent_vars:
                 target_var = max(recent_vars, key=recent_vars.get)
+            elif error:
+                # Raised before any variable existed (e.g. a deque() import
+                # issue in the first line) — still explain the failure.
+                target_var = ''
             else:
                 return {'success': False, 'error': 'Could not determine target variable'}
 
         chain = CausalChainEngine.backward_slice(
             failure['step'], target_var, dep_graph,
             is_exception=failure.get('type') == 'exception',
-        )
+        ) if target_var else []
 
         is_exception = failure.get('type') == 'exception'
 
@@ -281,34 +333,57 @@ class CausalChainEngine:
         sentences: List[str] = []
         total = len(chain)
 
-        if total == 1:
+        if is_exception:
+            kind = failure.get('error_type') or '错误'
+            msg = failure.get('message') or ''
+            line = failure.get('line')
+            where = f'第 {line} 行' if line else '某一行'
+            sentences.append(
+                f'出问题的地方：{where} {short(failure.get("code", ""), 60).strip()}'
+                f' —— 抛出了 {kind}' + (f'：{msg}' if msg else '') + '。'
+            )
+            if total == 1:
+                only = chain[0]
+                sentences.append(
+                    f'原因是 {disp(only["var"])} = {short(only.get("value"))}'
+                    f'（第 {only["step"]} 步）。'
+                )
+            elif total > 1:
+                first, last = chain[0], chain[-1]
+                sentences.append(
+                    f'根因：{disp(first["var"])} 一开始的值是 {short(first.get("value"))}'
+                    f'（第 {first["step"]} 步，第 {first["line"]} 行）'
+                )
+                middle = chain[1:-1]
+                grouped: Dict[str, list] = {}
+                for link in middle:
+                    grouped.setdefault(link.get('code'), []).append(link)
+                for code, seg in grouped.items():
+                    vars_in = var_list([disp(l['var']) for l in seg])
+                    if len(seg) == 1:
+                        sentences.append(f'{vars_in} 更新为 {short(seg[0].get("value"))}（第 {seg[0]["step"]} 步）')
+                    else:
+                        sentences.append(
+                            f'更新了 {len(seg)} 次（第 {seg[0]["step"]}–{seg[-1]["step"]} 步）：{vars_in}'
+                        )
+                preds = var_list(link_preds(last))
+                if preds:
+                    sentences.append(f'出问题的地方：{disp(last["var"])}（来自 {preds}，第 {last["step"]} 步）')
+                else:
+                    sentences.append(f'出问题的地方：{disp(last["var"])}（第 {last["step"]} 步）')
+        elif failure.get('type') == 'limit':
+            sentences.append(
+                f'程序跑到第 {failure["step"]} 步还没结束，被叫停了 —— 很可能是循环停不下来，'
+                f'这里只显示前面跑到的部分。'
+            )
+        elif total == 0:
+            sentences.append(
+                f'最后执行的是第 {failure.get("line", "?")} 行：'
+                f'{short(failure.get("code", ""), 60).strip()}'
+            )
+        elif total == 1:
             only = chain[0]
             sentences.append(f'结果 {disp(only["var"])} = {short(only.get("value"))}。')
-        elif is_exception:
-            # 出问题的时候，精确的定位信息比简洁更重要。
-            first, last = chain[0], chain[-1]
-            sentences.append(
-                f'根因：{disp(first["var"])} 一开始的值是 {short(first.get("value"))}'
-                f'（第 {first["step"]} 步，第 {first["line"]} 行）'
-            )
-            middle = chain[1:-1]
-            code_counts = Counter(l.get('code') for l in middle)
-            grouped: Dict[str, list] = {}
-            for link in middle:
-                grouped.setdefault(link.get('code'), []).append(link)
-            for code, seg in grouped.items():
-                vars_in = var_list([disp(l['var']) for l in seg])
-                if len(seg) == 1:
-                    sentences.append(f'{vars_in} 更新为 {short(seg[0].get("value"))}（第 {seg[0]["step"]} 步）')
-                else:
-                    sentences.append(
-                        f'更新了 {len(seg)} 次（第 {seg[0]["step"]}–{seg[-1]["step"]} 步）：{vars_in}'
-                    )
-            preds = var_list(link_preds(last))
-            if preds:
-                sentences.append(f'出问题的地方：{disp(last["var"])}（来自 {preds}，第 {last["step"]} 步）')
-            else:
-                sentences.append(f'出问题的地方：{disp(last["var"])}（第 {last["step"]} 步）')
         else:
             # 健康运行：三几句话讲完，不报步数、不贴原始代码，
             # 循环里逐版本重复的链接折叠成一句。

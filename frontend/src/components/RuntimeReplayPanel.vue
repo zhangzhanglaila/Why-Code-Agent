@@ -312,6 +312,7 @@ const SEVERITY_LABELS: Record<string, string> = {
 const FINDING_ICONS: Record<string, string> = {
   infinite_loop: '∞', recursion_no_base: '↩', deep_recursion: '↕',
   stale_mutation: '♻', type_instability: '~', performance: '⚡',
+  exception: '✖',
 }
 
 function findingStepsInRange(finding: any): boolean {

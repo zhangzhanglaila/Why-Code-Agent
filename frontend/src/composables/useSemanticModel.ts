@@ -357,6 +357,12 @@ export function useSemanticModel() {
     string_processing: '文本处理',
     math_sequence: '数列计算',
     data_structure_build: '搭建数据结构',
+    filter_accumulate: '挑选并累加',
+    construction: '逐步搭出结果',
+    sort_transform: '排序整理',
+    error: '运行出错了',
+    interrupted: '运行被叫停了',
+    general: '按步骤计算',
   }
 
   const algorithmLabel = computed(() => {

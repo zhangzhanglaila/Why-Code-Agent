@@ -17,7 +17,7 @@ router = APIRouter()
 
 
 @router.post("/api/failure_attribution")
-async def failure_attribution(req: ReplayInsightRequest, container: AppContainer = Depends(get_container)):
+def failure_attribution(req: ReplayInsightRequest, container: AppContainer = Depends(get_container)):
     """Analyze execution for failure attribution."""
     func_file = None
     try:
@@ -27,9 +27,17 @@ async def failure_attribution(req: ReplayInsightRequest, container: AppContainer
         steps_data = build_steps_data(timeline)
 
         FailureAttribution = container.failure_attribution_class
-        attribution = FailureAttribution.analyze(steps_data)
+        attribution = FailureAttribution.analyze(
+            steps_data, error=timeline.error, limit_reason=timeline.limit_reason,
+        )
 
-        return {"success": True, "func_name": req.func_name, "attribution": attribution}
+        result_out: dict = {}
+        if timeline.error:
+            result_out["execution_error"] = dict(timeline.error)
+        if timeline.limit_reason:
+            result_out["limit"] = {"reason": timeline.limit_reason}
+
+        return {"success": True, "func_name": req.func_name, "attribution": attribution, **result_out}
     except Exception as e:
         return {"success": False, "error": str(e)}
     finally:
@@ -41,7 +49,7 @@ async def failure_attribution(req: ReplayInsightRequest, container: AppContainer
 
 
 @router.post("/api/causal_chain")
-async def causal_chain(req: ReplayInsightRequest, container: AppContainer = Depends(get_container)):
+def causal_chain(req: ReplayInsightRequest, container: AppContainer = Depends(get_container)):
     """Analyze execution for causal chain."""
     func_file = None
     try:
@@ -51,7 +59,10 @@ async def causal_chain(req: ReplayInsightRequest, container: AppContainer = Depe
         steps_data = build_steps_data(timeline)
 
         from dynamic.semantic.causal_chain import CausalChainEngine
-        analysis = CausalChainEngine.analyze(steps_data, block_meta=timeline.block_meta)
+        analysis = CausalChainEngine.analyze(
+            steps_data, block_meta=timeline.block_meta,
+            error=timeline.error, limit_reason=timeline.limit_reason,
+        )
 
         # Build call graph
         call_graph = []
@@ -117,7 +128,7 @@ async def causal_chain(req: ReplayInsightRequest, container: AppContainer = Depe
 
 
 @router.post("/api/backward_slice")
-async def backward_slice(req: ReplayInsightRequest, container: AppContainer = Depends(get_container)):
+def backward_slice(req: ReplayInsightRequest, container: AppContainer = Depends(get_container)):
     """Dynamic backward slicing."""
     func_file = None
     try:

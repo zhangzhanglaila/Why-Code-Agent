@@ -6,6 +6,7 @@ Dynamic = engine (pure computation)
 """
 
 from __future__ import annotations
+import ast
 import inspect
 import os
 import sys
@@ -23,6 +24,11 @@ from dynamic.semantic.narrative import NarrativeEngine
 from api.input_inference import infer_args
 from api.services.helpers import normalize_code_entrypoint, import_code_as_module, cache_put
 
+# A recorded run past these bounds is not replayable (or is a runaway loop):
+# abort it and return the partial timeline together with a plain explanation.
+EXECUTION_STEP_LIMIT = 2000
+EXECUTION_TIME_LIMIT = 2.0
+
 
 def prepare_execution(
     code: str, func_name: str = "", language: str = "python",
@@ -34,10 +40,21 @@ def prepare_execution(
     Caller must clean up func_file.
     """
     code, func_name, wrapped_script = normalize_code_entrypoint(code, func_name)
+    try:
+        ast.parse(code)
+    except SyntaxError as e:
+        raise SyntaxError(f"第 {e.lineno} 行有语法错误：{e.msg}") from None
     if not func_name:
         raise ValueError("No executable entrypoint found. Define a function or provide runnable top-level code.")
 
-    module = import_code_as_module(code)
+    try:
+        module = import_code_as_module(code)
+    except SyntaxError as e:
+        raise SyntaxError(f"第 {e.lineno} 行有语法错误：{e.msg}") from None
+    except Exception as e:
+        line = _user_frame_line(e, None)
+        where = f"第 {line} 行" if line else "函数外面"
+        raise ValueError(f"代码{where}运行出错：{type(e).__name__}: {e}") from None
     func = getattr(module, func_name, None)
     if func is None:
         raise ValueError(f"Function '{func_name}' was not found as a top-level function in the submitted code.")
@@ -57,13 +74,33 @@ def prepare_execution(
             if name in arg_overrides:
                 args_list[i] = arg_overrides[name]
         inferred_args = tuple(args_list)
-    result, timeline = record_function(func, *inferred_args, target_files={func_file})
+    result, timeline = record_function(
+        func, *inferred_args, target_files={func_file},
+        max_steps=EXECUTION_STEP_LIMIT, time_limit=EXECUTION_TIME_LIMIT,
+        capture_exceptions=True,
+    )
     if wrapped_script:
         for step in timeline.steps:
             if getattr(step, "line_number", 0) > 1:
                 step.line_number -= 1
+        # Error line numbers were captured before the wrapper shift.
+        if timeline.error and timeline.error.get("line"):
+            timeline.error["line"] = max(1, timeline.error["line"] - 1)
 
     return module, func, timeline, result, func_file
+
+
+def _user_frame_line(exc: BaseException, func_file: Optional[str]) -> Optional[int]:
+    """Line number of the innermost traceback frame that belongs to the
+    submitted snippet (or to the temp file we wrote for it)."""
+    tb = exc.__traceback__
+    line = None
+    while tb is not None:
+        filename = os.path.abspath(tb.tb_frame.f_code.co_filename)
+        if filename == func_file or os.path.dirname(filename) == tempfile.gettempdir():
+            line = tb.tb_lineno
+        tb = tb.tb_next
+    return line
 
 
 def _display_file(file_path: str) -> str:
@@ -149,6 +186,23 @@ def build_semantic_context(timeline: ExecutionTimeline) -> dict:
     }
 
 
+def _describe_timeline_status(timeline: ExecutionTimeline) -> dict:
+    """Extra response fields describing abnormal endings (exception / limit)."""
+    out: dict = {}
+    if timeline.error:
+        err = timeline.error
+        out["execution_error"] = dict(err)
+    if timeline.limit_reason:
+        if timeline.limit_reason == 'time':
+            msg = (f"跑得太久了（超过 {EXECUTION_TIME_LIMIT:g} 秒），已经停下来，"
+                   f"只保留前面跑到的 {len(timeline.steps)} 步。")
+        else:
+            msg = (f"步数太多（超过 {EXECUTION_STEP_LIMIT} 步），像是停不下来的循环，"
+                   f"已经停下来，只保留前面跑到的 {len(timeline.steps)} 步。")
+        out["limit"] = {"reason": timeline.limit_reason, "message": msg}
+    return out
+
+
 def build_insight_response(
     code: str, func_name: str = "", language: str = "python",
     arg_overrides: Optional[Dict[str, Any]] = None,
@@ -161,6 +215,15 @@ def build_insight_response(
         )
     except Exception as e:
         return {"success": False, "error": str(e), "error_type": type(e).__name__, "traceback": traceback.format_exc()}
+
+    # Failed before a single line ran (e.g. a top-level NameError): there is
+    # nothing to replay, so report the failure itself.
+    if timeline.error and not timeline.steps:
+        err = timeline.error
+        where = f"第 {err['line']} 行" if err.get('line') else ""
+        msg = f"{where}出错了：{err['type']}: {err['message']}"
+        return {"success": False, "error": msg, "error_type": err['type'],
+                "execution_error": dict(err), "traceback": traceback.format_exc()}
 
     try:
         from reasoning.insight_summarizer import summarize_insight
@@ -188,7 +251,13 @@ def build_insight_response(
             "narrative_engine": ctx["narrative_engine"],
         })
 
-        return {
+        status = _describe_timeline_status(timeline)
+        # An aborted run has no return value — don't claim it returned None.
+        if timeline.error or timeline.limit_reason:
+            result_field = None
+        else:
+            result_field = {"value": repr(result), "type": type(result).__name__}
+        response = {
             "success": True,
             "session_id": session_id,
             "func_name": actual_func_name,
@@ -205,7 +274,7 @@ def build_insight_response(
             ],
             "insight": insight,
             "explanation": explanation,
-            "result": {"value": repr(result), "type": type(result).__name__},
+            "result": result_field,
             "timeline": steps_data,
             "steps": steps_data,
             "total_steps": len(steps_data),
@@ -221,6 +290,8 @@ def build_insight_response(
             "facts_count": len(ctx["facts"]),
             "detected_patterns": detected_patterns,
         }
+        response.update(status)
+        return response
     except Exception as e:
         return {"success": False, "error": str(e), "traceback": traceback.format_exc()}
     finally:
