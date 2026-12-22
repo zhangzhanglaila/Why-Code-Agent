@@ -36,6 +36,16 @@ _CMP_STR = {
 }
 
 
+def _attr_path(node: ast.AST) -> str:
+    """Dotted path of an attribute target: `self.items.count` → 'self.items.count'."""
+    if isinstance(node, ast.Attribute):
+        base = _attr_path(node.value)
+        return f'{base}.{node.attr}' if base else node.attr
+    if isinstance(node, ast.Name):
+        return node.id
+    return ''
+
+
 # ─── IR Types ───────────────────────────────────────────────────
 
 @dataclass
@@ -136,12 +146,9 @@ class SemanticRule(ABC):
         if isinstance(node, ast.Tuple):
             elts = ', '.join(self._expr_to_str(e) for e in node.elts)
             return f'({elts})'
-        if isinstance(node, ast.ListComp):
-            elt = self._expr_to_str(node.elt)
-            gens = []
-            for g in node.generators:
-                gens.append(f'for {self._get_name(g.target)} in {self._expr_to_str(g.iter)}')
-            return f'[{elt} {" ".join(gens)}]'
+        if isinstance(node, ast.ListComp) or isinstance(node, ast.DictComp) \
+                or isinstance(node, ast.SetComp) or isinstance(node, ast.GeneratorExp):
+            return self._comp_to_str(node)
         if isinstance(node, ast.UnaryOp):
             return f'{_op_str(type(node.op))}{self._expr_to_str(node.operand)}'
         if isinstance(node, ast.BoolOp):
@@ -155,8 +162,32 @@ class SemanticRule(ABC):
         if isinstance(node.func, ast.Name):
             return node.func.id
         if isinstance(node.func, ast.Attribute):
-            return node.func.attr
+            # Keep the receiver (`self.items.append`, `counts.get`, `math.sqrt`):
+            # a bare `get(...)` or `append(...)` reads like a call to a
+            # top-level function that does not exist.
+            return f'{self._expr_to_str(node.func.value)}.{node.func.attr}'
         return '?'
+
+    def _comp_to_str(self, node: ast.AST) -> str:
+        """Readable comprehension/generator source, including `if` filters."""
+        if isinstance(node, ast.DictComp):
+            body = f'{self._expr_to_str(node.key)}: {self._expr_to_str(node.value)}'
+            open_, close_ = '{', '}'
+        elif isinstance(node, ast.ListComp):
+            body = self._expr_to_str(node.elt)
+            open_, close_ = '[', ']'
+        elif isinstance(node, ast.SetComp):
+            body = self._expr_to_str(node.elt)
+            open_, close_ = '{', '}'
+        else:  # GeneratorExp
+            body = self._expr_to_str(node.elt)
+            open_, close_ = '(', ')'
+        parts: List[str] = []
+        for g in node.generators:
+            parts.append(f'for {self._get_name(g.target)} in {self._expr_to_str(g.iter)}')
+            for cond in g.ifs:
+                parts.append(f'if {self._expr_to_str(cond)}')
+        return f'{open_}{body} {" ".join(parts)}{close_}'
 
     def _find_primary_var(self, node: ast.AST) -> Optional[str]:
         if isinstance(node, ast.Name):
@@ -272,7 +303,8 @@ class AssignRule(SemanticRule):
                 )
             val = self._var_val(vars_, target_name)
             return ExecutionEvent(
-                event_type='assignment', narration=f'{target_name} = {call_name}() → {val}',
+                event_type='assignment',
+                narration=f'{target_name} = {self._expr_to_str(value)} → {val}',
                 semantic_tags=['function_call'], target_var=target_name, depth_delta=depth_delta,
             )
 
@@ -450,7 +482,15 @@ class LoopRule(SemanticRule):
 
     def narrate(self, stmt, code, vars_, depth, depth_delta, func_names, class_names):
         target = stmt.target
-        names = [self._get_name(t) for t in target.elts] if isinstance(target, (ast.Tuple, ast.List)) else [self._get_name(target)]
+        if isinstance(target, (ast.Tuple, ast.List)):
+            names = []
+            for t in target.elts:
+                if isinstance(t, (ast.Tuple, ast.List)):
+                    names.extend(self._get_name(e) for e in t.elts)
+                else:
+                    names.append(self._get_name(t))
+        else:
+            names = [self._get_name(target)]
         vals = ', '.join(self._var_val(vars_, n) for n in names)
         iter_str = self._expr_to_str(stmt.iter)
         names_str = ', '.join(names)
@@ -537,7 +577,8 @@ class ListOpRule(SemanticRule):
         call = stmt.value
         return (isinstance(call.func, ast.Attribute)
                 and isinstance(call.func.value, ast.Name)
-                and call.func.attr in ('append', 'extend', 'insert', 'remove', 'pop', 'sort', 'reverse'))
+                and call.func.attr in ('append', 'extend', 'insert', 'remove', 'pop', 'sort', 'reverse',
+                                       'add', 'discard'))
 
     def narrate(self, stmt, code, vars_, depth, depth_delta, func_names, class_names):
         call = stmt.value
@@ -545,6 +586,18 @@ class ListOpRule(SemanticRule):
         method = call.func.attr
         val = self._var_val(vars_, obj)
         shown = f' → {val}' if val != '?' else ''
+
+        if method in ('add', 'discard') and call.args:
+            arg = self._expr_to_str(call.args[0])
+            if method == 'add':
+                narration = f'把 {arg} 加进 {obj}{shown}'
+            else:
+                narration = f'从 {obj} 删掉 {arg}{shown}'
+            return ExecutionEvent(
+                event_type='list_op', narration=narration,
+                semantic_tags=['list_mutation'], target_var=obj,
+                depth_delta=depth_delta,
+            )
 
         if method == 'append' and call.args:
             arg = self._expr_to_str(call.args[0])
@@ -682,10 +735,28 @@ class SemanticNarrator:
     def analyze_step(self, code_line: str, vars_snapshot: Dict[str, Any],
                      depth: int = 0, prev_depth: int = 0,
                      step_index: int = 0, call_id: int = 0,
-                     return_value: Optional[str] = None) -> ExecutionEvent:
+                     return_value: Optional[str] = None,
+                     attr_changes: Optional[List[dict]] = None,
+                     raised_error: Optional[dict] = None) -> ExecutionEvent:
         """Analyze a single execution step and return unified IR."""
         code = (code_line or '').strip()
         depth_delta = depth - prev_depth
+
+        # An exception on this line (caught or not) is the most important fact
+        # about it: a `try: return a / b` that raises must not be narrated as a
+        # normal return.
+        if raised_error:
+            err_type = raised_error.get("type") or "错误"
+            err_msg = raised_error.get("message") or ""
+            detail = f"{err_type}: {err_msg}" if err_msg else err_type
+            event = ExecutionEvent(
+                step=step_index, event_type='raise',
+                narration=f'这一行出错了：{detail}',
+                semantic_tags=['exception'], target_var=self._find_target_var(code),
+                depth=depth, call_id=call_id, depth_delta=depth_delta,
+                visual_priority=4,
+            )
+            return event
 
         stmt = self._parse_stmt(code)
         if stmt is None:
@@ -702,10 +773,42 @@ class SemanticNarrator:
         # instead of guessing from the return expression.
         if isinstance(stmt, ast.Return) and return_value is not None:
             event.narration = f'返回 {return_value}'
+        # Attribute mutations (`self.count += x`, `n1.next = n2`) do not change
+        # the local variable snapshots — attach the attribute diff so the line
+        # says what it did and the replay can show it.
+        if attr_changes and isinstance(stmt, (ast.Assign, ast.AugAssign)):
+            if isinstance(stmt, ast.AugAssign):
+                target = stmt.target
+            else:
+                target = stmt.targets[0]
+            if isinstance(target, ast.Attribute):
+                target_path = _attr_path(target)
+                for ch in attr_changes:
+                    if ch.get("path") == target_path:
+                        if ch.get("old") is None:
+                            event.narration = f'{ch["path"]} 设成 {ch["new"]}'
+                        else:
+                            event.narration = f'{ch["path"]} 从 {ch["old"]} 变成 {ch["new"]}'
+                        break
         event.step = step_index
         event.depth = depth
         event.call_id = call_id
         return event
+
+    @staticmethod
+    def _find_target_var(code: str) -> Optional[str]:
+        """Name of the assignment target on a line (for exception steps)."""
+        try:
+            node = ast.parse(code).body[0]
+        except Exception:
+            return None
+        if isinstance(node, ast.Assign) and node.targets:
+            t = node.targets[0]
+            if isinstance(t, ast.Name):
+                return t.id
+        if isinstance(node, ast.AugAssign) and isinstance(node.target, ast.Name):
+            return node.target.id
+        return None
 
     def detect_patterns(self, events: List[ExecutionEvent]) -> List[PatternMatch]:
         """Detect algorithmic patterns from a sequence of execution events."""

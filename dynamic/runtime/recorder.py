@@ -28,6 +28,7 @@ class VariableSnapshot:
     memory_id: int                  # id() — tracks object identity
     is_reference_to: Optional[str] = None  # if points to another tracked var
     container_keys: Optional[List] = None   # shallow keys/indexes for containers
+    attrs: Optional[Dict[str, str]] = None  # public attribute values of user objects
 
 
 @dataclass
@@ -63,6 +64,11 @@ class ExecutionStep:
     # Pre-execution snapshot, preserved after `variables` is finalized to the
     # post-execution state (see get_timeline).
     before_variables: Optional[Dict[str, VariableSnapshot]] = None
+    # Attribute values that changed on a tracked object during this step
+    # (e.g. `self.count += x`). Plain dicts: {var, attr, path, old, new}.
+    attr_changes: List[dict] = field(default_factory=list)
+    # Error raised while this line ran (caught or not): {type, message}.
+    raised_error: Optional[dict] = None
 
     @property
     def state_after(self) -> Dict[str, VariableSnapshot]:
@@ -364,6 +370,43 @@ def _safe_type(val: Any) -> str:
         return "unknown"
 
 
+def _object_attrs(val: Any, max_attrs: int = 12, max_len: int = 60) -> Optional[Dict[str, str]]:
+    """Public instance attributes of a plain user object: {name: repr}.
+
+    `self.count += x` and `n1.next = n2` never change the local `self`/`n1`
+    snapshot (same object, same repr), so without attribute snapshots the
+    timeline would claim nothing changed. Only `__dict__` is read (never
+    properties), and builtin/module/type objects are skipped.
+    """
+    try:
+        if isinstance(val, (type, type(None), bool, int, float, str, bytes, list, dict, set, tuple,
+                            frozenset, range, slice, complex, bytearray)):
+            return None
+        import types
+        if isinstance(val, (types.ModuleType, types.FunctionType, types.BuiltinFunctionType,
+                            types.MethodType, types.BuiltinMethodType)):
+            return None
+        d = getattr(val, "__dict__", None)
+        if not isinstance(d, dict):
+            return None
+        attrs: Dict[str, str] = {}
+        for i, (k, v) in enumerate(d.items()):
+            if i >= max_attrs:
+                break
+            if str(k).startswith("_"):
+                continue
+            attrs[str(k)] = _safe_repr(v, max_len)
+        return attrs or None
+    except Exception:
+        return None
+
+
+# Frames the interpreter creates for comprehensions/generator expressions are
+# implementation detail — they run on the same source line as the outer
+# statement and would otherwise add duplicate steps with `.0` locals.
+_SYNTHETIC_FRAMES = frozenset({"<listcomp>", "<dictcomp>", "<setcomp>", "<genexpr>"})
+
+
 def _container_keys(val: Any) -> Optional[list]:
     """Shallow snapshot of container contents for delta tracking."""
     try:
@@ -614,6 +657,11 @@ class StateRecorder:
         file_path = os.path.abspath(frame.f_code.co_filename)
         if not self._should_trace(file_path):
             return None
+        # Comprehension/generator frames run on the same source line as the
+        # enclosing statement; recording them duplicates that step and leaks
+        # interpreter-internal `.0` locals into the replay.
+        if frame.f_code.co_name in _SYNTHETIC_FRAMES:
+            return None
 
         if event == "call":
             self._handle_call(frame, file_path)
@@ -623,9 +671,37 @@ class StateRecorder:
         elif event == "line":
             self._record_state(frame, file_path)
         elif event == "exception":
+            self._handle_exception(frame, arg)
             self._record_state(frame, file_path)
 
         return self._trace
+
+    def _handle_exception(self, frame, arg) -> None:
+        """Remember which step raised: `arg` is (type, value, traceback).
+
+        A caught `try: return a / b` line looks like a plain return in the
+        timeline without this — the replay would say "返回 …" for a line that
+        actually blew up, then jump to `except`.
+        """
+        try:
+            exc_type, exc_value, tb = arg
+        except Exception:
+            return
+        call_id = self._frame_to_call_id.get(id(frame), self._call_stack[-1] if self._call_stack else 0)
+        step = self._frame_last_step.get(call_id)
+        if step is None:
+            return
+        try:
+            msg = str(exc_value)
+        except Exception:
+            msg = ""
+        err = {"type": getattr(exc_type, "__name__", str(exc_type)), "message": msg}
+        if step.raised_error is None:
+            step.raised_error = err
+        elif step.raised_error.get("type") != err["type"]:
+            # The first exception is the interesting one; a later one on the
+            # same line (e.g. in a handler) is appended with its type.
+            step.raised_error = err
 
     def _handle_call(self, frame, file_path: str) -> None:
         """Process a function call event — capture args, create frame context."""
@@ -821,6 +897,7 @@ class StateRecorder:
                     value_type=_safe_type(val),
                     memory_id=id(val),
                     container_keys=_container_keys(val),
+                    attrs=_object_attrs(val),
                 )
         except Exception:
             pass
@@ -918,6 +995,7 @@ class StateRecorder:
             rebound: List[str] = []
             new_vars: List[str] = []
             removed_vars: List[str] = []
+            attr_changes: List[dict] = []
         else:
             # Iterate the snapshot dicts (f_locals order), never set algebra —
             # set-difference lists would order names by string hash, which is
@@ -925,6 +1003,7 @@ class StateRecorder:
             changed = []
             mutated = []
             rebound = []
+            attr_changes = []
             for name, new in current_snapshots.items():
                 old = prev_snapshots.get(name)
                 if old is None:
@@ -937,6 +1016,29 @@ class StateRecorder:
                     else:
                         # Different object → rebind (e.g., x = new_value)
                         rebound.append(name)
+                elif old.attrs != new.attrs:
+                    # Same object, same repr, but one of its attributes moved:
+                    # `self.count += x`, `n1.next = n2`. Report the attribute
+                    # diff so "what changed" is not silently empty.
+                    old_attrs = old.attrs or {}
+                    new_attrs = new.attrs or {}
+                    for attr in new_attrs:
+                        if attr not in old_attrs:
+                            attr_changes.append({
+                                "var": name, "attr": attr, "path": f"{name}.{attr}",
+                                "old": None, "new": new_attrs[attr],
+                            })
+                        elif old_attrs[attr] != new_attrs[attr]:
+                            attr_changes.append({
+                                "var": name, "attr": attr, "path": f"{name}.{attr}",
+                                "old": old_attrs[attr], "new": new_attrs[attr],
+                            })
+                    for attr in old_attrs:
+                        if attr not in new_attrs:
+                            attr_changes.append({
+                                "var": name, "attr": attr, "path": f"{name}.{attr}",
+                                "old": old_attrs[attr], "new": None,
+                            })
 
             new_vars = [name for name in current_snapshots if name not in prev_snapshots]
             removed_vars = [name for name in prev_snapshots if name not in current_snapshots]
@@ -999,6 +1101,7 @@ class StateRecorder:
             target_step.mutated_vars = mutated
             target_step.rebound_vars = rebound
             target_step.container_deltas = container_deltas
+            target_step.attr_changes = attr_changes
             # The post-execution locals of the line that just finished. The
             # pre-state stored on the step is the state BEFORE the line ran,
             # so anyone describing what the line did (narration, state diff)

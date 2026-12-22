@@ -265,6 +265,8 @@ def build_steps_data(timeline: ExecutionTimeline) -> list:
             "ast_writes": step.ast_writes,
             "ssa_versions": step.ssa_versions,
             "return_value": step.return_value,
+            "attr_changes": step.attr_changes,
+            "raised_error": step.raised_error,
         })
     return steps_data
 
@@ -421,6 +423,7 @@ _RESPONSE_STEP_KEYS = (
     "index", "file", "line", "code", "func", "changed", "new_vars", "removed",
     "depth", "call_id", "ast_reads", "block_id",
     "event_type", "narration", "semantic_tags", "visual_priority", "pointer_move",
+    "attr_changes",
 )
 
 
@@ -566,6 +569,8 @@ def _apply_narration(code: str, steps_data: list) -> list:
                 step_index=sd.get("index", 0),
                 call_id=sd.get("call_id", 0),
                 return_value=sd.get("return_value"),
+                attr_changes=sd.get("attr_changes"),
+                raised_error=sd.get("raised_error"),
             )
             sd["event_type"] = event.event_type
             sd["narration"] = event.narration
