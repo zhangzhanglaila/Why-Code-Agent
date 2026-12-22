@@ -2,7 +2,7 @@
 
 [![Python 3.10+](https://img.shields.io/badge/python-3.10+-blue.svg)](https://www.python.org/downloads/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
-[![CI](https://github.com/zhangzhanglaila/code-graph-agent/actions/workflows/ci.yml/badge.svg)](https://github.com/zhangzhanglaila/code-graph-agent/actions/workflows/ci.yml)
+[![CI](https://github.com/zhangzhanglaila/Why-Code-Agent/actions/workflows/ci.yml/badge.svg)](https://github.com/zhangzhanglaila/Why-Code-Agent/actions/workflows/ci.yml)
 
 **看懂一段代码，不用会写代码。**
 
@@ -39,6 +39,7 @@
   - 方法调用：`把 counts.get(w, 0) + 1 放进 counts[w]`、`把 n 加进 seen → {1}`
   - 推导式：`返回 [0, 4]`
   - 单行复合语句：`x > 3（真），于是直接返回 'big'`；`循环条件 i < n，这一行里的 i += 1 执行了 3 次；i 从 0 变成 3`；条件不成立时：`x > 3（假） 不成立，这一行的 return "big" 没执行`
+- **🧱 对象和指针**：代码里有自己定义的对象（链表节点、树节点…）时出现——列出内存里的每个对象、它们之间谁指着谁（`n1.next → n2`）、当前每个变量指着哪个对象，指针走到哪一格哪一格高亮
 - **🪜 调用瀑布**：发生函数嵌套时出现——每次调用一行、逐层缩进，播放头扫过，调用返回时回传值在条末端亮出（`→ 1`、`→ 2`、`→ 6`…），层层调用、层层返回
 - **🏷️ 代码套路**：这次运行里检测到的模式（累加、收集进容器、条件筛选…）以标签列在顶部，播放到哪一步就高亮哪个模式、并说明"现在在做：…"；点标签直接跳到它开始的那一步
 - **结果是怎么来的**：因果链折叠成三几句人话（"起点：a = 0、b = 1。中间 11 步都在重复同一件事：反复更新 a、b。最终结果 memo 来自 a。"）
@@ -214,6 +215,7 @@ Opening the page auto-runs a demo. Two tabs, two questions:
 
 - Auto-playing replay with line highlight, value diffs (原来 → 变成) including object attribute changes (`self.count 0 → 5`), plain narration per step: exceptions (`ZeroDivisionError: division by zero`), method calls with receivers, comprehensions, and one-line compound statements (how many times an inline loop body ran and the net change; whether an inline `if`/`else` branch ran)
 - **Key-step mode for long traces**: above 60 steps a 「只跳关键步」 toggle appears (auto-on past 600) and jumps only between first visits per line, call/return boundaries, detected pattern steps and a sparse sample of value changes; each step also shows "step N of M on this line"
+- **Object & pointer panel** for user-defined objects (linked list, tree nodes): every object in memory, which attributes point at which (`n1.next → n2`), and which object each variable currently holds — the node being touched lights up as the replay advances
 - **Call waterfall** for nested calls: one row per call, indented by depth; on return, the value lights up at the bar's end — calls stack down, results bubble back up
 - The causal chain collapsed into two or three plain sentences; **runtime diagnostics** (stalled loop, runaway recursion, dead writes) without false positives on healthy runs
 - Runaway code is stopped by a step budget plus a wall-clock watchdog (even tight one-line loops like `while True: pass`), with a plain explanation
@@ -255,7 +257,7 @@ Static AST analysis + runtime recording (sys.settrace: per-frame variable snapsh
 
 ## Quality
 
-145 regression tests (`python -m pytest -q`) including golden assertions for the flagship demo (root cause must land on the config node; no stdlib frames, blank lines or definitions in the chain; line-level read/write alignment; healthy runs never use failure wording), narration rules for exceptions / attribute changes / comprehensions / one-line statements, and runaway-loop protection. CI runs backend pytest plus frontend typecheck and build.
+170 regression tests (`python -m pytest -q`) including golden assertions for the flagship demo (root cause must land on the config node; no stdlib frames, blank lines or definitions in the chain; line-level read/write alignment; healthy runs never use failure wording), narration rules for exceptions / attribute changes / comprehensions / one-line statements, and runaway-loop protection. CI runs backend pytest plus frontend typecheck and build.
 
 ## Tech
 
