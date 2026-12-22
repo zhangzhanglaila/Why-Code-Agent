@@ -184,11 +184,89 @@ const activePatterns = computed(() =>
   patterns.value.filter(p => replayStep.value >= p.start_step && replayStep.value <= p.end_step)
 )
 
+// ─── Long traces: key-step jumping ────────────────────────────────
+// A 2000-step runaway loop is 10 minutes of playback at 300ms a step and
+// each tick reads the same as the last. "关键步" keeps the moments that
+// actually teach something: the first step on each line, call/return
+// boundaries, returns and raises, the detected patterns' key steps, and a
+// sparse sample of value changes so a loop still visibly moves forward.
+const KEY_ONLY_HINT_THRESHOLD = 60
+const AUTO_KEY_ONLY_THRESHOLD = 600
+const keyOnly = ref(false)
+
+const keyPositions = computed<number[]>(() => {
+  const list = steps.value
+  const n = list.length
+  if (!n) return []
+  if (n <= KEY_ONLY_HINT_THRESHOLD) return list.map((_, i) => i)
+  const picked = new Set<number>([0, n - 1])
+  // Calls, returns, raises
+  let prevDepth = -1
+  const seenLine = new Set<string>()
+  for (let i = 0; i < n; i++) {
+    const s = list[i]
+    const depth = s.depth || 0
+    if (depth !== prevDepth) {
+      if (i > 0) picked.add(i)
+      prevDepth = depth
+    }
+    const lineKey = `${s.line}\u0000${s.code}`
+    if (!seenLine.has(lineKey)) {
+      seenLine.add(lineKey)
+      picked.add(i)
+    }
+    if (s.event_type === 'return' || s.event_type === 'raise') picked.add(i)
+  }
+  // Pattern key steps (already sampled to ≤5 per pattern by the backend)
+  for (const p of patterns.value) {
+    for (const k of p.key_steps || []) {
+      if (k >= 0 && k < n) picked.add(k)
+    }
+  }
+  // Sparse sample of value changes so loops still show progress
+  const stride = Math.max(1, Math.floor(n / 25))
+  for (let i = 0; i < n; i += stride) {
+    const s = list[i]
+    if ((s.changed || []).length || (s.new_vars || []).length) picked.add(i)
+  }
+  return [...picked].sort((a, b) => a - b)
+})
+
+const showKeyToggle = computed(() => totalSteps.value > KEY_ONLY_HINT_THRESHOLD)
+const keyPositionSet = computed(() => new Set(keyPositions.value))
+
+function nextKeyPosition(dir: 1 | -1): number | null {
+  const list = keyPositions.value
+  if (!list.length) return null
+  if (dir > 0) {
+    const next = list.find(p => p > replayStep.value)
+    return next ?? list[0]
+  }
+  const prev = [...list].reverse().find(p => p < replayStep.value)
+  return prev ?? list[list.length - 1]
+}
+
 function jumpToStep(idx: number) {
   stopPlay()
   replayStep.value = Math.max(0, Math.min(idx, totalSteps.value - 1))
   syncToStore()
 }
+
+// How many times this line has been reached so far, in this run
+const lineOccurrence = computed(() => {
+  const cur = currentStep.value
+  if (!cur) return null
+  const key = `${cur.line}\u0000${cur.code}`
+  let total = 0
+  let seen = 0
+  for (let i = 0; i < steps.value.length; i++) {
+    const s = steps.value[i]
+    if (`${s.line}\u0000${s.code}` !== key) continue
+    total++
+    if (i <= replayStep.value) seen++
+  }
+  return total > 1 ? { seen, total } : null
+})
 
 // ─── Execution stats ──────────────────────────────────────────────
 const execStats = computed(() => {
@@ -207,19 +285,28 @@ const execStats = computed(() => {
 })
 
 // ─── Playback controls ────────────────────────────────────────────
+function advance(step: () => number) {
+  isInternal.value = true
+  store.currentStep = step()
+  store.highlightedLine = currentStep.value?.line || 0
+  nextTick(() => { isInternal.value = false })
+}
+
 function startPlay() {
   stopPlay()
   isPlaying.value = true
   timer = setInterval(() => {
-    if (replayStep.value >= totalSteps.value - 1) {
+    if (keyOnly.value && keyPositions.value.length) {
+      // Key-only mode: walk the key positions, wrapping around.
+      const list = keyPositions.value
+      const next = list.find(p => p > replayStep.value) ?? list[0]
+      replayStep.value = next
+    } else if (replayStep.value >= totalSteps.value - 1) {
       replayStep.value = 0  // loop
     } else {
       replayStep.value++
     }
-    isInternal.value = true
-    store.currentStep = replayStep.value
-    store.highlightedLine = currentStep.value?.line || 0
-    nextTick(() => { isInternal.value = false })
+    advance(() => replayStep.value)
   }, playSpeed.value)
 }
 
@@ -233,14 +320,34 @@ function togglePlay() {
   else startPlay()
 }
 
+function toggleKeyOnly() {
+  keyOnly.value = !keyOnly.value
+  stopPlay()
+  // Snap to the nearest key position so the next step is a meaningful one.
+  if (keyOnly.value && !keyPositionSet.value.has(replayStep.value)) {
+    const next = keyPositions.value.find(p => p >= replayStep.value)
+    if (next != null) jumpToStep(next)
+  }
+}
+
 function stepForward() {
   stopPlay()
+  if (keyOnly.value) {
+    const next = nextKeyPosition(1)
+    if (next != null) jumpToStep(next)
+    return
+  }
   if (replayStep.value < totalSteps.value - 1) replayStep.value++
   syncToStore()
 }
 
 function stepBackward() {
   stopPlay()
+  if (keyOnly.value) {
+    const prev = nextKeyPosition(-1)
+    if (prev != null) jumpToStep(prev)
+    return
+  }
   if (replayStep.value > 0) replayStep.value--
   syncToStore()
 }
@@ -293,6 +400,8 @@ watch([totalSteps, () => store.activeTab], ([n, tab]) => {
     if (autoPlayedFor !== identity) {
       autoPlayedFor = identity
       replayStep.value = 0
+      // A thousand-step trace is unwatchable raw — start on key steps.
+      keyOnly.value = n > AUTO_KEY_ONLY_THRESHOLD
       startPlay()
     }
   }
@@ -483,7 +592,10 @@ function getCausalRole(stepIdx: number): string {
 
         <!-- Timeline scrubber -->
         <div class="scrubber-row" :class="{ playing: isPlaying }">
-          <span class="step-counter">{{ replayStep + 1 }} / {{ totalSteps }}</span>
+          <span class="step-counter" :title="keyOnly ? '只跳关键步' : undefined">
+            {{ replayStep + 1 }} / {{ totalSteps }}
+            <em v-if="keyOnly" class="key-step-tag">关键步</em>
+          </span>
           <input
             type="range"
             :min="0"
@@ -500,12 +612,24 @@ function getCausalRole(stepIdx: number): string {
               class="marker"
               :class="{
                 changed: (s.changed || []).length > 0 || (s.new_vars || []).length > 0,
+                key: keyOnly && keyPositionSet.has(Number(i)),
                 current: i === replayStep,
               }"
               :style="{ left: `${(Number(i) / Math.max(1, totalSteps - 1)) * 100}%` }"
             />
           </div>
         </div>
+
+        <!-- Key-step toggle (only for traces long enough to bore) -->
+        <button
+          v-if="showKeyToggle"
+          class="key-toggle"
+          :class="{ active: keyOnly }"
+          :title="keyOnly ? '显示全部步骤' : '只保留关键步：每行第一次、调用/返回、条件翻转、套路关键步'"
+          @click="toggleKeyOnly"
+        >
+          只跳关键步
+        </button>
 
         <!-- Speed control -->
         <div class="speed-control">
@@ -647,6 +771,15 @@ function getCausalRole(stepIdx: number): string {
               <span v-if="eventNarration.priority" class="priority-dot" :class="{ high: eventNarration.priority >= 2 }">
                 P{{ eventNarration.priority }}
               </span>
+              <!-- How many times this line has run in this trace, in play order -->
+              <span v-if="lineOccurrence" class="occurrence-badge" title="这一行在这次运行里一共执行了几次，现在是第几次">
+                第 {{ lineOccurrence.seen }} / {{ lineOccurrence.total }} 次走过这一行
+              </span>
+            </div>
+
+            <!-- Long trace: say where this step sits in the unfolded run -->
+            <div v-if="keyOnly && totalSteps > KEY_ONLY_HINT_THRESHOLD" class="key-context">
+              长轨迹只跳着看关键步（共 {{ totalSteps }} 步，关键步 {{ keyPositions.length }} 个）——关闭「只跳关键步」可逐步看全部
             </div>
 
             <!-- Narration -->
@@ -1106,6 +1239,68 @@ function getCausalRole(stepIdx: number): string {
 
 .scrubber-row.playing .step-counter {
   color: var(--primary);
+}
+
+.key-step-tag {
+  display: inline-block;
+  margin-left: 4px;
+  padding: 0 4px;
+  font-size: 11px;
+  font-style: normal;
+  font-weight: 600;
+  color: #fff;
+  background: #4338ca;
+  border-radius: 3px;
+  vertical-align: middle;
+}
+
+.key-toggle {
+  flex-shrink: 0;
+  padding: 3px 8px;
+  font-size: 13px;
+  font-weight: 600;
+  background: none;
+  border: 1px dashed var(--border);
+  border-radius: 4px;
+  color: var(--text-muted);
+  cursor: pointer;
+  transition: all 0.15s;
+}
+
+.key-toggle:hover {
+  color: var(--text);
+  border-color: var(--primary);
+}
+
+.key-toggle.active {
+  background: #4338ca;
+  border: 1px solid #4338ca;
+  color: #fff;
+}
+
+.marker.key {
+  background: #4338ca;
+  height: 8px;
+  width: 2px;
+}
+
+.occurrence-badge {
+  font-size: 12px;
+  font-weight: 600;
+  color: #0891b2;
+  background: rgba(8, 145, 178, 0.1);
+  padding: 1px 6px;
+  border-radius: 3px;
+  white-space: nowrap;
+}
+
+.key-context {
+  font-size: 12px;
+  color: var(--text-muted);
+  background: #eef2ff;
+  border-radius: 4px;
+  padding: 4px 8px;
+  line-height: 1.45;
 }
 
 .speed-control {

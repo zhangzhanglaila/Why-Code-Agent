@@ -30,6 +30,7 @@
 ### 「一步一步回放」——怎么一步步走到的
 
 - **自动播放**：进入即播放，代码行高亮跟随，0.25 秒到 1.2 秒每步（慢/正常/快）
+- **长轨迹只跳关键步**：超过 60 步时出现「只跳关键步」开关（超过 600 步自动打开）——只保留每行第一次、调用/返回、条件和套路的关键步，滑块上的关键步用紫色标出；「这一步在干嘛」会显示「第 N / M 次走过这一行」
 - **代码走到哪**：单份代码视图，当前行高亮、跳转标注
 - **什么东西变了**：每个变量"原来 → 变成"，包括 `self.count` 这类对象属性的变化（`self.count 0 → 5`）；值没变就如实标"没变"
 - **这一步在干嘛**：赋值/判断/循环/返回/出错 + 白话叙述，例如：
@@ -212,6 +213,7 @@ Opening the page auto-runs a demo. Two tabs, two questions:
 **"Step-by-step replay"** — how it got there:
 
 - Auto-playing replay with line highlight, value diffs (原来 → 变成) including object attribute changes (`self.count 0 → 5`), plain narration per step: exceptions (`ZeroDivisionError: division by zero`), method calls with receivers, comprehensions, and one-line compound statements (how many times an inline loop body ran and the net change; whether an inline `if`/`else` branch ran)
+- **Key-step mode for long traces**: above 60 steps a 「只跳关键步」 toggle appears (auto-on past 600) and jumps only between first visits per line, call/return boundaries, detected pattern steps and a sparse sample of value changes; each step also shows "step N of M on this line"
 - **Call waterfall** for nested calls: one row per call, indented by depth; on return, the value lights up at the bar's end — calls stack down, results bubble back up
 - The causal chain collapsed into two or three plain sentences; **runtime diagnostics** (stalled loop, runaway recursion, dead writes) without false positives on healthy runs
 - Runaway code is stopped by a step budget plus a wall-clock watchdog (even tight one-line loops like `while True: pass`), with a plain explanation
