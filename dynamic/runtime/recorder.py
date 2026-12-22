@@ -94,10 +94,16 @@ class ExecutionTimeline:
     arg_kinds: Dict[str, str] = field(default_factory=dict)
     arg_sources: Dict[str, str] = field(default_factory=dict)
 
-    def get_variable_history(self, var_name: str) -> List[Tuple[int, Any]]:
-        """Get the history of a variable across all steps (post-step values)."""
+    def get_variable_history(self, var_name: str, call_id: Optional[int] = None) -> List[Tuple[int, Any]]:
+        """Get the history of a variable across all steps (post-step values).
+
+        Pass `call_id` to stay inside one call frame. Recursive functions
+        reuse the same variable names in every frame; mixing frames turns
+        `n`: 5→4→3→2→1→2→3→4→5 into a fake "change history"."""
         history = []
         for step in self.steps:
+            if call_id is not None and step.call_id != call_id:
+                continue
             after = step.state_after
             if var_name in after:
                 history.append((step.step_index, after[var_name]))

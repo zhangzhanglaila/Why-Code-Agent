@@ -57,14 +57,28 @@ def explain_result(
             return_step = step
             break
 
+    # Count same-function frames: a recursive function returns from many nested
+    # frames; its result is the product of the recursion, not of one line.
+    recursion_depth = 0
+    if func_name:
+        recursion_depth = sum(
+            1 for fc in timeline.frame_contexts.values()
+            if fc.function_name == func_name
+        )
+
     # Trace variable lineage: which variables contributed to the result?
     lineage = _trace_lineage(timeline, result, return_step)
+    return_vars = _extract_return_vars(return_step) if return_step else []
 
     # Find critical path: steps where result-affecting variables changed
     critical_steps = _find_critical_steps(timeline, lineage)
 
     # Build summary
-    summary = _build_summary(result, result_repr, lineage, critical_steps, func_name)
+    summary = _build_summary(
+        result, result_repr, lineage, critical_steps, func_name,
+        return_vars=return_vars, recursion_depth=recursion_depth,
+        return_code=(return_step.code_line.strip() if return_step else ""),
+    )
 
     return {
         "summary": summary,
@@ -93,6 +107,10 @@ def _trace_lineage(
 ) -> List[dict]:
     """Trace back from result to find which variables contributed.
 
+    Only the frame that returned is traced: in recursion every frame has its
+    own `n`, and mixing them invents changes that never happened (5→4→3→2→1
+    then 1→2→3→4→5 reads like one variable bouncing around).
+
     Traces transitive dependencies: if total depends on sorted_result
     which depends on result, we trace all three.
     """
@@ -102,32 +120,10 @@ def _trace_lineage(
     if return_step is None:
         return lineage
 
+    frame_id = return_step.call_id
+
     # Find the variable(s) in the return statement
     return_vars = _extract_return_vars(return_step)
-
-    # Find where the return variable was DEFINED (assigned)
-    # The variable appears in locals at step N, but was assigned at step N-1
-    # We look for the step whose CODE assigns the variable
-    creation_steps: Dict[str, int] = {}
-    for i, step in enumerate(timeline.steps):
-        for var_name in return_vars:
-            if var_name in creation_steps:
-                continue
-            # Check if this step's code assigns the variable
-            code = step.code_line.strip()
-            if var_name in step.variables:
-                # Look backwards for the assignment step
-                for j in range(i, max(i - 3, -1), -1):
-                    prev = timeline.steps[j]
-                    prev_code = prev.code_line.strip()
-                    # Check if prev step's code is an assignment to this var
-                    if (f"{var_name} =" in prev_code or
-                        f"{var_name}=" in prev_code or
-                        f"{var_name}(" in prev_code):
-                        creation_steps[var_name] = j
-                        break
-                if var_name not in creation_steps:
-                    creation_steps[var_name] = i
 
     # BFS: trace each variable and its dependencies
     queue = list(return_vars)
@@ -137,7 +133,7 @@ def _trace_lineage(
             continue
         traced_vars.add(var_name)
 
-        history = timeline.get_variable_history(var_name)
+        history = timeline.get_variable_history(var_name, call_id=frame_id)
         if not history:
             continue
 
@@ -151,6 +147,18 @@ def _trace_lineage(
             is_change = prev_val is not None and snap.value_repr != prev_val
 
             if is_creation or is_change:
+                # A loop header (`for item in arr:`) just hands out the next
+                # element; the variable is not a value the result was built
+                # from. The iterable it walks over still feeds the lineage.
+                if step.code_line.strip().startswith("for "):
+                    for other_name in _for_iterable_vars(step.code_line):
+                        if other_name != var_name and other_name not in traced_vars:
+                            queue.append(other_name)
+                    for other_name in step.ast_reads:
+                        if other_name != var_name and other_name not in traced_vars:
+                            queue.append(other_name)
+                    prev_val = snap.value_repr
+                    continue
                 lineage.append({
                     "variable": var_name,
                     "step": step_idx,
@@ -162,60 +170,59 @@ def _trace_lineage(
                     "prev_value": prev_val if is_change else None,
                 })
 
-                # Find transitive dependencies:
-                # 1. Variables in the current code line
-                # 2. Variables that existed in the step right before creation
-                code = step.code_line
-                all_known_vars = set(step.variables.keys())
-                if step_idx > 0:
-                    prev_step = timeline.get_step(step_idx - 1)
-                    if prev_step:
-                        all_known_vars.update(prev_step.variables.keys())
-                for other_name in all_known_vars:
-                    if other_name != var_name and other_name in code and other_name not in traced_vars:
+                # Transitive dependencies: variables this line reads.
+                for other_name in step.ast_reads:
+                    if other_name != var_name and other_name not in traced_vars:
                         queue.append(other_name)
 
             prev_val = snap.value_repr
 
-        # Also check the CREATION step's code for dependencies
-        # (the step where the variable first appeared in new_vars)
-        if var_name in creation_steps:
-            create_step = timeline.get_step(creation_steps[var_name])
-            if create_step:
-                code = create_step.code_line
-                all_known_vars = set(create_step.variables.keys())
-                if create_step.step_index > 0:
-                    prev_step = timeline.get_step(create_step.step_index - 1)
-                    if prev_step:
-                        all_known_vars.update(prev_step.variables.keys())
-                for other_name in all_known_vars:
-                    if other_name != var_name and other_name in code and other_name not in traced_vars:
-                        queue.append(other_name)
-
     return lineage
 
 
+def _for_iterable_vars(code: str) -> List[str]:
+    """Names read on the right-hand side of a `for ... in ...:` header."""
+    import ast
+    text = code.strip()
+    if not text.startswith("for "):
+        return []
+    if not text.endswith(":"):
+        text += ":"
+    try:
+        node = ast.parse(text).body[0]
+    except SyntaxError:
+        return []
+    if not isinstance(node, ast.For):
+        return []
+    names: List[str] = []
+    for sub in ast.walk(node.iter):
+        if isinstance(sub, ast.Name) and isinstance(sub.ctx, ast.Load):
+            if sub.id not in names:
+                names.append(sub.id)
+    return names
+
+
 def _extract_return_vars(step: ExecutionStep) -> List[str]:
-    """Extract variable names from a return statement."""
+    """Extract variable names from a return statement (AST, not substrings —
+    `counts` inside `count_words` is not the same name)."""
     code = step.code_line.strip()
     if not code.startswith("return"):
         return []
 
-    # return var_name
-    parts = code.split()
-    if len(parts) >= 2:
-        expr = parts[1]
-        # Simple variable
-        if expr.isidentifier():
-            return [expr]
-        # Return expression with known variables
-        result = []
-        for name in step.variables:
-            if name in expr:
-                result.append(name)
-        return result
-
-    return []
+    try:
+        import ast
+        tree = ast.parse(code)
+        ret = tree.body[0]
+        if not isinstance(ret, ast.Return) or ret.value is None:
+            return []
+        names: List[str] = []
+        for node in ast.walk(ret.value):
+            if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Load):
+                if node.id not in names:
+                    names.append(node.id)
+        return names
+    except (SyntaxError, IndexError):
+        return [n for n in step.ast_reads]
 
 
 def _find_critical_steps(
@@ -247,32 +254,44 @@ def _build_summary(
     lineage: List[dict],
     critical_steps: List[ExecutionStep],
     func_name: str,
+    return_vars: Optional[List[str]] = None,
+    recursion_depth: int = 0,
+    return_code: str = "",
 ) -> str:
-    """Build a one-line human-readable summary."""
+    """Build a one-line plain-Chinese summary of how the result came about."""
+    name = f"{func_name}()" if func_name else "这段代码"
+    if len(result_repr) > 80:
+        result_repr = result_repr[:77] + "…"
+    if recursion_depth > 1:
+        if "*" in return_code:
+            combine = "相乘"
+        elif "+" in return_code:
+            combine = "相加"
+        else:
+            combine = "合并"
+        if recursion_depth >= 3:
+            return f"{name} 自己调用自己，一层层拆成 {recursion_depth} 层，再把每层的结果{combine}，最后返回 {result_repr}。"
+        return f"{name} 自己调用自己 {recursion_depth} 层，算出并返回 {result_repr}。"
     if not lineage:
-        return f"Result: {result_repr}"
+        return f"{name} 最后返回 {result_repr}。"
 
-    # Find the creation of the result variable
-    creations = [l for l in lineage if l["event"] == "created"]
-    changes = [l for l in lineage if l["event"] == "changed"]
+    # Mention the variables the return line actually hands back.
+    returned = set(return_vars or [])
+    primary = [l for l in lineage if l["variable"] in returned]
+    others = [l for l in lineage if l["variable"] not in returned]
 
-    parts = []
-
-    if func_name:
-        parts.append(f"{func_name}() returned {result_repr}")
-
-    if creations:
-        c = creations[0]
-        parts.append(f"because {c['variable']} was initialized to {c['value']} at line {c['line']}")
-
-    if changes:
-        last_change = changes[-1]
-        parts.append(f"then {last_change['variable']} became {last_change['value']} at line {last_change['line']}")
-
-    if not parts:
-        parts.append(f"Result: {result_repr}")
-
-    return " → ".join(parts) if len(parts) <= 3 else ". ".join(parts)
+    primary_changes = [l for l in primary if l["event"] == "changed"]
+    if primary_changes:
+        last = primary_changes[-1]
+        return f"{name} 返回 {result_repr}，其中 {last['variable']} 到第 {last['line']} 行变成了 {last['value']}。"
+    if others and any(l["event"] == "changed" for l in others):
+        last = [l for l in others if l["event"] == "changed"][-1]
+        return f"{name} 返回 {result_repr}，关键变量 {last['variable']} 在第 {last['line']} 行变成了 {last['value']}。"
+    # Nothing changed after the inputs were bound: the return line itself is
+    # the computation (e.g. `return a + b`).
+    if return_code:
+        return f"{name} 返回 {result_repr}，由 `{return_code}` 直接算出。"
+    return f"{name} 返回 {result_repr}。"
 
 
 def explain_result_text(

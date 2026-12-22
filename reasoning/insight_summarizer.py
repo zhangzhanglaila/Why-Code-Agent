@@ -55,6 +55,7 @@ def _detect_patterns(timeline: ExecutionTimeline, result: Any) -> List[Pattern]:
 
     # Build variable change profiles
     var_changes: Dict[str, List[Tuple[int, str]]] = {}
+    var_types: Dict[str, str] = {}
     for step in steps:
         for name in step.changed_vars:
             if name not in var_changes:
@@ -62,17 +63,49 @@ def _detect_patterns(timeline: ExecutionTimeline, result: Any) -> List[Pattern]:
             snap = step.variables.get(name)
             if snap:
                 var_changes[name].append((step.step_index, snap.value_repr))
+                var_types[name] = snap.value_type
 
-    # 1. Accumulation pattern: variable repeatedly grows
+    # 1. Accumulation pattern: a NUMBER repeatedly grows because the loop keeps
+    # adding into it. A loop header-variable (e.g. `item` in `for item in arr`)
+    # just takes each element in turn, and a tuple swap (`a, b = b, a + b`)
+    # moves old values around — neither is an accumulator.
+    loop_targets: Set[str] = set()
+    for step in steps:
+        code = step.code_line.strip()
+        if code.startswith("for "):
+            loop_targets.update(_for_targets(code))
+
+    def _is_accumulator(var: str, changes: List[Tuple[int, str]]) -> bool:
+        if var in loop_targets:
+            return False
+        if _is_swap_var(var, changes, timeline):
+            return False
+        # The variable must be written from itself: `total += s`,
+        # `total = total + s`, `best = max(best, x)`. A plain re-assignment
+        # like `a = b` in a swap does not count.
+        self_ref_writes = 0
+        for step_idx, _ in changes:
+            step = timeline.get_step(step_idx)
+            if step is None:
+                continue
+            code = step.code_line.strip()
+            if var in step.ast_writes and var in step.ast_reads:
+                self_ref_writes += 1
+            elif re.search(rf"\b{re.escape(var)}\s*(\+=|-=|\*=|//=|/=|%=)", code):
+                self_ref_writes += 1
+        return self_ref_writes >= 1
+
     for var, changes in var_changes.items():
-        if len(changes) >= 3:
+        if var_types.get(var) not in ("int", "float"):
+            continue
+        if len(changes) >= 3 and _is_accumulator(var, changes):
             values = [v for _, v in changes]
             if _is_growing(values):
                 patterns.append(Pattern(
                     name="accumulation",
                     confidence=0.9,
-                    evidence=[f"{var} grew from {values[0]} to {values[-1]} over {len(values)} updates"],
-                    description=f"Variable '{var}' accumulates values over iterations",
+                    evidence=[f"{var} 从 {values[0]} 一路变成 {values[-1]}（共更新 {len(values)} 次）"],
+                    description=f"{var} 在循环里不断累加：{values[0]} → {values[-1]}",
                 ))
 
     # 2. Dict/List building pattern: container grows via append/update
@@ -80,13 +113,13 @@ def _detect_patterns(timeline: ExecutionTimeline, result: Any) -> List[Pattern]:
         code = step.code_line.strip()
         for var in step.changed_vars:
             snap = step.variables.get(var)
-            if snap and snap.value_type in ("dict", "list"):
-                if ".append(" in code or "[" in code and "] =" in code:
+            if snap and snap.value_type in ("dict", "list", "set"):
+                if ".append(" in code or ".add(" in code or "[" in code and "] =" in code:
                     patterns.append(Pattern(
                         name="building",
                         confidence=0.85,
-                        evidence=[f"'{var}' modified at step {step.step_index}: {code}"],
-                        description=f"Variable '{var}' is built incrementally",
+                        evidence=[f"第 {step.step_index} 步真的改了 {var}：{code}"],
+                        description=f"通过追加/赋值，一步步把 {var} 装满",
                     ))
                     break
 
@@ -99,14 +132,14 @@ def _detect_patterns(timeline: ExecutionTimeline, result: Any) -> List[Pattern]:
             for name in step.variables:
                 loop_vars.add(name)
         if code.startswith("if ") and loop_vars:
-            filter_evidence.append(f"Filter at step {step.step_index}: {code}")
+            filter_evidence.append(f"第 {step.step_index} 步：{code}")
 
     if filter_evidence and len(filter_evidence) >= 2:
         patterns.append(Pattern(
             name="selection",
             confidence=0.8,
             evidence=filter_evidence[:3],
-            description="Loop contains conditional filtering",
+            description="循环里按条件筛选，只有满足条件的才处理",
         ))
 
     # 4. Sorting pattern
@@ -116,8 +149,8 @@ def _detect_patterns(timeline: ExecutionTimeline, result: Any) -> List[Pattern]:
             patterns.append(Pattern(
                 name="ordering",
                 confidence=0.95,
-                evidence=[f"Sort operation at step {step.step_index}: {code}"],
-                description="Data is sorted before use",
+                evidence=[f"第 {step.step_index} 步：{code}"],
+                description="用之前先把数据排好序",
             ))
 
     # 5. DP/memoization pattern: dict used as cache
@@ -128,8 +161,8 @@ def _detect_patterns(timeline: ExecutionTimeline, result: Any) -> List[Pattern]:
                 patterns.append(Pattern(
                     name="memoization",
                     confidence=0.9,
-                    evidence=[f"Cache '{var_name}' detected at step {step.step_index}"],
-                    description=f"Dynamic programming with cache '{var_name}'",
+                    evidence=[f"第 {step.step_index} 步出现缓存表 {var_name}"],
+                    description=f"把算过的结果记进 {var_name}，下次直接查",
                 ))
                 break
 
@@ -140,8 +173,8 @@ def _detect_patterns(timeline: ExecutionTimeline, result: Any) -> List[Pattern]:
             patterns.append(Pattern(
                 name="search",
                 confidence=0.7,
-                evidence=[f"Early exit at step {step.step_index}: {code}"],
-                description="Search with early termination",
+                evidence=[f"第 {step.step_index} 步提前收工：{code}"],
+                description="找到就停，不再往下找",
             ))
 
     # 7. Swap pattern: a, b = b, a
@@ -151,8 +184,8 @@ def _detect_patterns(timeline: ExecutionTimeline, result: Any) -> List[Pattern]:
             patterns.append(Pattern(
                 name="swap",
                 confidence=0.85,
-                evidence=[f"Variable swap at step {step.step_index}: {code}"],
-                description="Variables are swapped each iteration",
+                evidence=[f"第 {step.step_index} 步：{code}"],
+                description="把两个变量的值对调",
             ))
 
     # 8. Mapping pattern: transform input → output
@@ -163,8 +196,8 @@ def _detect_patterns(timeline: ExecutionTimeline, result: Any) -> List[Pattern]:
                 patterns.append(Pattern(
                     name="transformation",
                     confidence=0.75,
-                    evidence=[f"Transform at step {step.step_index}: {code}"],
-                    description="Data is transformed from one form to another",
+                    evidence=[f"第 {step.step_index} 步：{code}"],
+                    description="把一个序列变换成另一个",
                 ))
                 break
 
@@ -174,6 +207,40 @@ def _detect_patterns(timeline: ExecutionTimeline, result: Any) -> List[Pattern]:
         if p.name not in seen or p.confidence > seen[p.name].confidence:
             seen[p.name] = p
     return list(seen.values())
+
+
+def _for_targets(code: str) -> List[str]:
+    """Variable names bound by a `for ... in ...:` header."""
+    m = re.match(r"for\s+(.+?)\s+in\b", code)
+    if not m:
+        return []
+    return re.findall(r"[A-Za-z_]\w*", m.group(1))
+
+
+def _is_swap_var(
+    var: str,
+    changes: List[Tuple[int, str]],
+    timeline: ExecutionTimeline,
+) -> bool:
+    """True when every change of `var` came from a tuple swap/unpack such as
+    `a, b = b, a + b` — the value moves between two variables, nothing is
+    accumulated into `var`."""
+    if not changes:
+        return False
+    saw_tuple = False
+    for step_idx, _ in changes:
+        step = timeline.get_step(step_idx)
+        if step is None:
+            return False
+        code = step.code_line.strip()
+        m = re.match(r"([A-Za-z_]\w*(?:\s*,\s*[A-Za-z_]\w*)+)\s*=", code)
+        if not m:
+            return False
+        lhs = [n.strip() for n in m.group(1).split(",")]
+        if var not in lhs:
+            return False
+        saw_tuple = True
+    return saw_tuple
 
 
 def _is_growing(values: List[str]) -> bool:
@@ -321,6 +388,23 @@ def _describe_final_phase(steps: List[ExecutionStep]) -> str:
 
 # ── Insight generation ───────────────────────────────────────────────
 
+def _short_repr(value: Any, limit: int = 60) -> str:
+    text = repr(value)
+    return text if len(text) <= limit else text[: limit - 1] + "…"
+
+
+def _data_sources(timeline: ExecutionTimeline) -> List[str]:
+    """Parameters the call was made with — where the data comes from.
+
+    Loop variables and variables built by the function itself are not
+    sources; with no parameters, the first non-loop variable is used."""
+    sources: List[str] = []
+    for name in (timeline.call_args or {}):
+        if name not in ("self", "cls"):
+            sources.append(name)
+    return sources[:3]
+
+
 def _generate_insight(
     timeline: ExecutionTimeline,
     result: Any,
@@ -328,64 +412,52 @@ def _generate_insight(
     patterns: List[Pattern],
     phases: List[Phase],
 ) -> str:
-    """Generate a one-sentence cognitive-level insight."""
-    result_repr = repr(result)
-    if len(result_repr) > 80:
-        result_repr = result_repr[:77] + "..."
+    """Generate a one-sentence plain-Chinese summary of what the run did."""
+    result_repr = _short_repr(result, 80)
+    name = f"{func_name}()" if func_name else "这段代码"
+    sources = _data_sources(timeline)
+    source_text = "、".join(sources) if sources else "手里的数据"
+    src = f" {source_text} " if sources else "数据"
 
-    # Build insight from patterns
-    parts = []
+    pattern_names = {p.name: p for p in patterns}
 
-    # What does it produce?
-    result_type = type(result).__name__
-    if isinstance(result, dict):
-        parts.append(f"builds a dictionary ({len(result)} keys)")
-    elif isinstance(result, list):
-        parts.append(f"builds a list ({len(result)} items)")
-    elif isinstance(result, (int, float)):
-        parts.append(f"computes {result_repr}")
+    if "memoization" in pattern_names and "building" in pattern_names:
+        return f"{name} 把算过的结果存进表里反复使用，最后返回 {result_repr}。"
+    if "accumulation" in pattern_names and "selection" in pattern_names:
+        acc_var = ""
+        for p in patterns:
+            if p.name == "accumulation" and p.evidence:
+                acc_var = p.evidence[0].split(" ", 1)[0]
+                break
+        return (
+            f"{name} 把{src}逐个过一遍：满足条件的挑出来，同时累加进 {acc_var or '结果'}，"
+            f"最后返回 {result_repr}。"
+        )
+    if "accumulation" in pattern_names:
+        return f"{name} 把{src}一个个累加起来，最后返回 {result_repr}。"
+    if "building" in pattern_names and "selection" in pattern_names:
+        return f"{name} 从{src}里挑出符合条件的，收集成一个新结果，最后返回 {result_repr}。"
+    if "building" in pattern_names:
+        return f"{name} 一步步把结果搭出来，最后返回 {result_repr}。"
+    if "ordering" in pattern_names:
+        return f"{name} 对{src}排序整理后返回 {result_repr}。"
+    if "search" in pattern_names:
+        return f"{name} 在{src}里查找，找到就停，最后返回 {result_repr}。"
+    if "transformation" in pattern_names:
+        return f"{name} 把{src}变换成新的形式，最后返回 {result_repr}。"
+    if isinstance(result, (dict, list, tuple)) and result:
+        kind = {"dict": "字典", "list": "列表", "tuple": "元组"}[type(result).__name__]
+        return f"{name} 处理完{src}后，得到一个{kind}：{result_repr}。"
+    result_type = type(result)
+    if result_type is bool or isinstance(result, (int, float)):
+        result_desc = result_repr
     elif isinstance(result, str):
-        parts.append(f"produces a string")
-    elif isinstance(result, tuple):
-        parts.append(f"returns a tuple")
+        result_desc = result_repr
+    elif result is None:
+        result_desc = "空值（None）"
     else:
-        parts.append(f"returns {result_type}")
-
-    # How does it do it?
-    pattern_names = [p.name for p in patterns]
-    if "memoization" in pattern_names:
-        parts.append("using dynamic programming with memoization")
-    elif "accumulation" in pattern_names and "selection" in pattern_names:
-        parts.append("by accumulating filtered values")
-    elif "accumulation" in pattern_names:
-        parts.append("by iteratively accumulating values")
-    elif "building" in pattern_names and "selection" in pattern_names:
-        parts.append("by building a collection from filtered inputs")
-    elif "building" in pattern_names:
-        parts.append("by incrementally building a data structure")
-    elif "ordering" in pattern_names:
-        parts.append("after sorting the input")
-    elif "search" in pattern_names:
-        parts.append("through iterative search")
-    elif "swap" in pattern_names:
-        parts.append("using variable swapping across iterations")
-    else:
-        # Fallback: describe phases
-        if len(phases) == 3:
-            parts.append(f"in {phases[1].name.lower()}")
-        elif len(phases) == 2:
-            parts.append(f"through {phases[0].name.lower()} and {phases[1].name.lower()}")
-
-    # What's the data source?
-    init_phase = next((p for p in phases if p.name == "Initialization"), None)
-    if init_phase and init_phase.key_variables:
-        source_vars = [v for v in init_phase.key_variables[:2] if v not in ("i", "j", "k", "n")]
-        if source_vars:
-            parts.append(f"from {', '.join(source_vars)}")
-
-    if func_name:
-        return f"{func_name}() {' '.join(parts)}"
-    return " ".join(parts).capitalize()
+        result_desc = result_repr
+    return f"{name} 把{src}算完后，得到 {result_desc}。"
 
 
 def _generate_level_explanations(
