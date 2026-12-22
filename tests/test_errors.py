@@ -144,6 +144,44 @@ class TestRunawayProtection:
             if path:
                 os.unlink(path)
 
+    def test_tight_one_line_loop_stops_too(self):
+        # `while True: pass` fires no further line events on Python 3.10 after
+        # the first one, so the trace hook's own deadline check never runs —
+        # the wall-clock watchdog must abort it instead.
+        from api.services.analysis import build_insight_response
+        code = "def spin():\n    while True: pass\n"
+        t0 = time.time()
+        r = build_insight_response(code, "spin", "python")
+        elapsed = time.time() - t0
+        assert elapsed < 6, f"took {elapsed:.1f}s"
+        assert r["success"] is True
+        assert r["limit"]["reason"] == "time"
+        assert "叫停" in r["insight"].one_liner
+
+    def test_one_line_loop_with_work_stops_too(self):
+        from api.services.analysis import build_insight_response
+        code = "def spin():\n    i = 0\n    while True: i += 1\n"
+        t0 = time.time()
+        r = build_insight_response(code, "spin", "python")
+        elapsed = time.time() - t0
+        assert elapsed < 6, f"took {elapsed:.1f}s"
+        assert r["success"] is True
+        assert r["limit"]["reason"] == "time"
+
+    def test_watchdog_does_not_leak_into_later_calls(self):
+        # After a timed-out run, ordinary code must still run normally.
+        from dynamic.runtime.recorder import record_function
+        from api.services.analysis import build_insight_response
+
+        def spin():
+            while True:
+                pass
+
+        record_function(spin, time_limit=0.2)
+        r = build_insight_response("def add(a=1, b=2):\n    return a + b\n", "add", "python")
+        assert r["success"] is True
+        assert r["result"]["value"] == "3"
+
 
 class TestSyntaxErrors:
     def test_syntax_error_is_plain_and_located(self):

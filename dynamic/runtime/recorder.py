@@ -1233,6 +1233,45 @@ class _RecordingLimitReached(BaseException):
         self.reason = reason
 
 
+class _WallClockTimeout(BaseException):
+    """Injected into the running thread by the watchdog when time_limit expires.
+
+    A one-line tight loop (`while True: pass`) produces no further line events
+    on Python 3.10 after its first one, so the trace hook never runs again and
+    its deadline check cannot fire. The watchdog thread injects this exception
+    instead.
+    """
+
+
+def _inject_async_exception(thread_id: int, exc_type: type) -> None:
+    """Schedule `exc_type` to be raised in `thread_id` (best effort)."""
+    try:
+        import ctypes
+        ctypes.pythonapi.PyThreadState_SetAsyncExc(
+            ctypes.c_ulong(thread_id), ctypes.py_object(exc_type),
+        )
+    except Exception:
+        pass
+
+
+def _start_watchdog(thread_id: int, delay: float, fired: Callable[[], bool]):
+    """Start a daemon timer that injects `_WallClockTimeout` after `delay`.
+
+    `fired()` is checked first so a call that finished in time is never
+    touched. Returns the Timer so the caller can cancel it.
+    """
+    import threading
+
+    def _fire():
+        if not fired():
+            _inject_async_exception(thread_id, _WallClockTimeout)
+
+    timer = threading.Timer(delay, _fire)
+    timer.daemon = True
+    timer.start()
+    return timer
+
+
 def record_function(
     func: Callable,
     *args,
@@ -1259,14 +1298,34 @@ def record_function(
     result = None
     exc = None
     limit_hit = False
+    done = [False]
+    import threading
+    thread_id = threading.get_ident()
+    timer = None
+    if time_limit:
+        timer = _start_watchdog(thread_id, time_limit, lambda: done[0])
     try:
         result = func(*args, **kwargs)
     except _RecordingLimitReached:
         limit_hit = True
+    except _WallClockTimeout:
+        limit_hit = True
+        recorder._limit_reason = recorder._limit_reason or 'time'
     except Exception as e:
         exc = e
     finally:
+        done[0] = True
+        if timer is not None:
+            timer.cancel()
         recorder.stop()
+        # Clear any injection that landed after the call came back, so it
+        # cannot leak into the caller's next bytecode.
+        if time_limit:
+            try:
+                import ctypes
+                ctypes.pythonapi.PyThreadState_SetAsyncExc(ctypes.c_ulong(thread_id), None)
+            except Exception:
+                pass
     timeline = recorder.get_timeline()
     if exc is not None:
         timeline.error = _describe_exception(exc, timeline, target_files)
