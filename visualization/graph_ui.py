@@ -50,6 +50,9 @@ class GraphVisualizer:
             notebook=False,
             bgcolor="#ffffff",
             font_color="#333333",
+            # Pull vis-network from a CDN instead of dumping pyvis's `lib/`
+            # assets into the process working directory.
+            cdn_resources="remote",
         )
 
         net.set_options("""
