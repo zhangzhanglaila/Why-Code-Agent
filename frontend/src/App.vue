@@ -8,9 +8,7 @@ import InsightPanel from './components/InsightPanel.vue'
 import ErrorToast from './components/ErrorToast.vue'
 import { useAnalysisStore } from './store/analysisStore'
 import {
-  getInsight,
-  getCausalChain,
-  getFailureAttribution,
+  getAnalysisBundle,
 } from './api/analysis'
 
 const store = useAnalysisStore()
@@ -85,36 +83,30 @@ async function runAnalysis() {
   store.error = ''
   store.reset()
   try {
-    const [insightRes, causalRes, failureRes] = await Promise.allSettled([
-      getInsight(requestCode, requestFuncName, requestLanguage, requestOverrides),
-      getCausalChain(requestCode, requestFuncName, requestLanguage),
-      getFailureAttribution(requestCode, requestFuncName, requestLanguage),
-    ])
+    // One request, one execution: the understanding tab and the replay tab
+    // must describe the same run (including any "try another input" overrides).
+    const bundle = await getAnalysisBundle(requestCode, requestFuncName, requestLanguage, requestOverrides)
 
     if (store.code !== requestCode || store.funcName !== requestFuncName || store.language !== requestLanguage) {
       store.error = '代码已改变，请重新分析。'
       return
     }
 
-    if (insightRes.status === 'fulfilled') {
-      store.insightResult = insightRes.value
-      if (insightRes.value.success) {
-        store.analysisCode = requestCode
-        store.analysisFuncName = requestFuncName
-        store.analysisLanguage = requestLanguage
-      } else {
-        store.error = insightRes.value.error || '分析失败'
+    store.insightResult = bundle
+    if (bundle.success) {
+      store.analysisCode = requestCode
+      store.analysisFuncName = requestFuncName
+      store.analysisLanguage = requestLanguage
+      const replay = bundle.replay
+      if (replay?.causal_chain) {
+        store.causalChain = replay.causal_chain
+        store.callGraph = replay.call_graph || null
+      }
+      if (replay?.attribution) {
+        store.failureAttribution = replay.attribution
       }
     } else {
-      store.error = insightRes.reason?.message || '分析失败'
-    }
-
-    if (causalRes.status === 'fulfilled' && causalRes.value?.success) {
-      store.causalChain = causalRes.value.causal_chain
-      store.callGraph = causalRes.value.call_graph
-    }
-    if (failureRes.status === 'fulfilled' && failureRes.value?.success) {
-      store.failureAttribution = failureRes.value.attribution
+      store.error = bundle.error || '分析失败'
     }
 
     if (store.hasResults) {
@@ -128,7 +120,13 @@ async function runAnalysis() {
 }
 
 function loadDemo(name: string) {
+  // A demo is a fresh example: drop any overrides left over from "try another
+  // input" on the previous example, then run it right away.
+  store.argOverrides = {}
   store.setCode(DEMOS[name] || '')
+  if (!store.loading && store.code.trim()) {
+    runAnalysis()
+  }
 }
 
 function onKeydown(e: KeyboardEvent) {

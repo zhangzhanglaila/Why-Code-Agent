@@ -20,6 +20,7 @@ from visualization.ds_viz import render_ds_timeline
 from api.services.helpers import write_temp_code, cache_get, compute_control_edges, compute_loop_groups
 from api.services.analysis import (
     prepare_execution, build_steps_data, build_semantic_context, build_insight_response,
+    build_analysis_bundle,
 )
 from api.schemas.analyze import (
     AnalyzeRequest, InsightRequest, DSVizRequest, RunRequest,
@@ -96,6 +97,12 @@ def analyze(req: AnalyzeRequest):
 def get_insight(req: InsightRequest, container: AppContainer = Depends(get_container)):
     """Get cognitive-level insight for code."""
     return container.analysis_service.build_insight_response(req.code, req.func_name, req.language, req.arg_overrides)
+
+
+@router.post("/api/analyze_bundle")
+def analyze_bundle(req: InsightRequest):
+    """One execution for both tabs: insight + replay (causal chain, diagnostics)."""
+    return build_analysis_bundle(req.code, req.func_name, req.language, req.arg_overrides)
 
 
 @router.post("/api/ds-viz")

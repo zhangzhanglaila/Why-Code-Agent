@@ -22,7 +22,7 @@ from dynamic.runtime.pdg import RuntimePDG
 from dynamic.semantic.facts import FactExtractor
 from dynamic.semantic.narrative import NarrativeEngine
 from api.input_inference import infer_args
-from api.services.helpers import normalize_code_entrypoint, import_code_as_module, cache_put
+from api.services.helpers import normalize_code_entrypoint, import_code_as_module, cache_put, cache_get
 
 # A recorded run past these bounds is not replayable (or is a runaway loop):
 # abort it and return the partial timeline together with a plain explanation.
@@ -203,6 +203,92 @@ def _describe_timeline_status(timeline: ExecutionTimeline) -> dict:
     return out
 
 
+def _zero_step_failure(timeline: ExecutionTimeline) -> Optional[dict]:
+    """Failed before a single line ran (e.g. a top-level NameError):
+    there is nothing to replay, so report the failure itself."""
+    if not (timeline.error and not timeline.steps):
+        return None
+    err = timeline.error
+    where = f"第 {err['line']} 行" if err.get('line') else ""
+    msg = f"{where}出错了：{err['type']}: {err['message']}"
+    return {"success": False, "error": msg, "error_type": err['type'],
+            "execution_error": dict(err), "traceback": traceback.format_exc()}
+
+
+def _build_insight_from_timeline(
+    code: str, func: Any, requested_func_name: str,
+    timeline: ExecutionTimeline, result: Any,
+    arg_overrides: Optional[Dict[str, Any]] = None,
+) -> dict:
+    """Assemble the insight response from an already-recorded timeline."""
+    from reasoning.insight_summarizer import summarize_insight
+    from reasoning.result_explainer import explain_result
+
+    actual_func_name = getattr(func, "__name__", None) or requested_func_name
+    sig = inspect.signature(func)
+    steps_data = build_steps_data(timeline)
+    insight = summarize_insight(timeline, result, actual_func_name)
+    explanation = explain_result(timeline, result, actual_func_name)
+
+    # Semantic narration
+    detected_patterns = _apply_narration(code, steps_data)
+
+    # Semantic context
+    ctx = build_semantic_context(timeline)
+
+    session_id = str(id(timeline))
+    cache_put(session_id, {
+        "timeline": timeline,
+        "steps_data": steps_data,
+        "result": result,
+        "pdg": ctx["pdg"],
+        "facts": ctx["facts"],
+        "narrative_engine": ctx["narrative_engine"],
+    })
+
+    status = _describe_timeline_status(timeline)
+    # An aborted run has no return value — don't claim it returned None.
+    if timeline.error or timeline.limit_reason:
+        result_field = None
+    else:
+        result_field = {"value": repr(result), "type": type(result).__name__}
+    response = {
+        "success": True,
+        "session_id": session_id,
+        "func_name": actual_func_name,
+        "inputs": [
+            {
+                "name": p,
+                "value": (arg_overrides or {}).get(
+                    p,
+                    sig.parameters[p].default if sig.parameters[p].default is not inspect.Parameter.empty else None,
+                ),
+                "has_default": sig.parameters[p].default is not inspect.Parameter.empty,
+            }
+            for p in sig.parameters if p not in ("self", "cls")
+        ],
+        "insight": insight,
+        "explanation": explanation,
+        "result": result_field,
+        "timeline": steps_data,
+        "steps": steps_data,
+        "total_steps": len(steps_data),
+        "causal_chain": ctx["causal_chain"],
+        "root_causes": ctx["root_causes"],
+        "narrative_engine": str(ctx["narrative_engine"]),
+        "pdg_stats": {
+            "nodes": ctx["pdg"].node_count,
+            "edges": ctx["pdg"].edge_count,
+            "data_edges": ctx["pdg"].data_edge_count,
+            "control_edges": ctx["pdg"].control_edge_count,
+        },
+        "facts_count": len(ctx["facts"]),
+        "detected_patterns": detected_patterns,
+    }
+    response.update(status)
+    return response
+
+
 def build_insight_response(
     code: str, func_name: str = "", language: str = "python",
     arg_overrides: Optional[Dict[str, Any]] = None,
@@ -216,82 +302,14 @@ def build_insight_response(
     except Exception as e:
         return {"success": False, "error": str(e), "error_type": type(e).__name__, "traceback": traceback.format_exc()}
 
-    # Failed before a single line ran (e.g. a top-level NameError): there is
-    # nothing to replay, so report the failure itself.
-    if timeline.error and not timeline.steps:
-        err = timeline.error
-        where = f"第 {err['line']} 行" if err.get('line') else ""
-        msg = f"{where}出错了：{err['type']}: {err['message']}"
-        return {"success": False, "error": msg, "error_type": err['type'],
-                "execution_error": dict(err), "traceback": traceback.format_exc()}
+    failure = _zero_step_failure(timeline)
+    if failure:
+        return failure
 
     try:
-        from reasoning.insight_summarizer import summarize_insight
-        from reasoning.result_explainer import explain_result
-
-        actual_func_name = getattr(func, "__name__", None) or func_name
-        sig = inspect.signature(func)
-        steps_data = build_steps_data(timeline)
-        insight = summarize_insight(timeline, result, actual_func_name)
-        explanation = explain_result(timeline, result, actual_func_name)
-
-        # Semantic narration
-        detected_patterns = _apply_narration(code, steps_data)
-
-        # Semantic context
-        ctx = build_semantic_context(timeline)
-
-        session_id = str(id(timeline))
-        cache_put(session_id, {
-            "timeline": timeline,
-            "steps_data": steps_data,
-            "result": result,
-            "pdg": ctx["pdg"],
-            "facts": ctx["facts"],
-            "narrative_engine": ctx["narrative_engine"],
-        })
-
-        status = _describe_timeline_status(timeline)
-        # An aborted run has no return value — don't claim it returned None.
-        if timeline.error or timeline.limit_reason:
-            result_field = None
-        else:
-            result_field = {"value": repr(result), "type": type(result).__name__}
-        response = {
-            "success": True,
-            "session_id": session_id,
-            "func_name": actual_func_name,
-            "inputs": [
-                {
-                    "name": p,
-                    "value": (arg_overrides or {}).get(
-                        p,
-                        sig.parameters[p].default if sig.parameters[p].default is not inspect.Parameter.empty else None,
-                    ),
-                    "has_default": sig.parameters[p].default is not inspect.Parameter.empty,
-                }
-                for p in sig.parameters if p not in ("self", "cls")
-            ],
-            "insight": insight,
-            "explanation": explanation,
-            "result": result_field,
-            "timeline": steps_data,
-            "steps": steps_data,
-            "total_steps": len(steps_data),
-            "causal_chain": ctx["causal_chain"],
-            "root_causes": ctx["root_causes"],
-            "narrative_engine": str(ctx["narrative_engine"]),
-            "pdg_stats": {
-                "nodes": ctx["pdg"].node_count,
-                "edges": ctx["pdg"].edge_count,
-                "data_edges": ctx["pdg"].data_edge_count,
-                "control_edges": ctx["pdg"].control_edge_count,
-            },
-            "facts_count": len(ctx["facts"]),
-            "detected_patterns": detected_patterns,
-        }
-        response.update(status)
-        return response
+        return _build_insight_from_timeline(
+            code, func, func_name, timeline, result, arg_overrides,
+        )
     except Exception as e:
         return {"success": False, "error": str(e), "traceback": traceback.format_exc()}
     finally:
@@ -300,6 +318,65 @@ def build_insight_response(
                 os.unlink(func_file)
             except OSError:
                 pass
+
+
+def _build_replay_payload(timeline: ExecutionTimeline, steps_data: list) -> dict:
+    """Causal chain + failure attribution + call graph for the replay tab.
+
+    Built from an already-executed timeline — the bundle endpoint must not
+    run the user's code a second time for the replay panels.
+    """
+    from dynamic.semantic.causal_chain import CausalChainEngine
+    from dynamic.semantic.failure_attribution import FailureAttribution
+
+    analysis = CausalChainEngine.analyze(
+        steps_data, block_meta=timeline.block_meta,
+        error=timeline.error, limit_reason=timeline.limit_reason,
+    )
+    attribution = FailureAttribution.analyze(
+        steps_data, error=timeline.error, limit_reason=timeline.limit_reason,
+    )
+    call_graph = [
+        {
+            "call_id": evt.call_id,
+            "parent_call_id": evt.parent_call_id,
+            "function": evt.function_name,
+            "args": {k: v["value"] for k, v in evt.args.items()},
+            "return_value": evt.return_value["value"] if evt.return_value else None,
+            "return_step": evt.return_step,
+            "depth": evt.depth,
+            "start_line": evt.start_line,
+            "end_line": evt.end_line,
+        }
+        for evt in timeline.call_events
+    ]
+    return {
+        "causal_chain": analysis,
+        "attribution": attribution,
+        "call_graph": call_graph,
+    }
+
+
+def build_analysis_bundle(
+    code: str, func_name: str = "", language: str = "python",
+    arg_overrides: Optional[Dict[str, Any]] = None,
+) -> dict:
+    """One execution feeding both tabs: insight + replay payload."""
+    response = build_insight_response(code, func_name, language, arg_overrides)
+    if not response.get("success"):
+        return response
+    # The insight response was assembled from its own execution; rebuild the
+    # replay half from the same timeline so both tabs describe one run.
+    try:
+        session = cache_get(response.get("session_id", ""))
+        timeline = session.get("timeline") if session else None
+    except Exception:
+        timeline = None
+    if timeline is None:
+        return response
+    steps_data = response.get("timeline") or build_steps_data(timeline)
+    response["replay"] = _build_replay_payload(timeline, steps_data)
+    return response
 
 
 def _apply_narration(code: str, steps_data: list) -> list:

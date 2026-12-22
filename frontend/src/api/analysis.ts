@@ -414,6 +414,27 @@ export async function getCausalChain(code: string, funcName: string, language: s
   return _requestJson<CausalChainResult>(res, 'Causal chain')
 }
 
+export interface ReplayPayload {
+  causal_chain?: CausalChainResult['causal_chain']
+  attribution?: FailureAttributionResult['attribution']
+  call_graph?: CausalChainResult['call_graph']
+}
+
+export interface AnalyzeBundleResponse extends InsightResponse {
+  replay?: ReplayPayload
+}
+
+export async function getAnalysisBundle(
+  code: string, funcName = '', language = 'python',
+  argOverrides?: Record<string, unknown>,
+): Promise<AnalyzeBundleResponse> {
+  const res = await fetch(`${API_BASE}/api/analyze_bundle`, {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ code, func_name: funcName, language, arg_overrides: argOverrides }),
+  })
+  return _requestJson<AnalyzeBundleResponse>(res, 'Analysis')
+}
+
 // ── GitHub API ──────────────────────────────────────────────────
 
 export async function analyzeGitHubRepo(req: GitHubAnalyzeRequest): Promise<GitHubAnalyzeResponse> {
