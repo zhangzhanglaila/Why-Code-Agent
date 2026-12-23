@@ -71,21 +71,16 @@ const layout = computed(() => {
   return { ordered, edges }
 })
 
-const pointerVars = computed(() => {
-  const out: { name: string; target: number; label: string }[] = []
-  for (const [name, id] of Object.entries(entry.value?.bindings || {})) {
-    const node = nodeMap.value.get(id)
-    if (node) out.push({ name, target: id, label: node.label })
-  }
-  return out
-})
-
 function isEdgeChanged(e: Edge): boolean {
   return changedEdges.value.has(`${e.from}:${e.attr}:${e.to}`)
 }
 
 function varNamesForNode(id: number): string[] {
-  return pointerVars.value.filter(p => p.target === id).map(p => p.name)
+  const out: string[] = []
+  for (const [name, target] of Object.entries(entry.value?.bindings || {})) {
+    if (target === id) out.push(name)
+  }
+  return out
 }
 
 function edgesBetween(a: number, b: number): Edge[] {
@@ -105,18 +100,8 @@ const extraEdges = computed(() => layout.value.edges.filter(e => !isAdjacentEdge
 <template>
   <div v-if="entry" class="structure-panel">
     <div class="structure-header">
-      <span class="structure-icon">🧱</span>
       <span class="structure-title">对象和指针</span>
       <span class="structure-sub">这些对象在内存里谁连着谁</span>
-    </div>
-
-    <div class="structure-vars">
-      <span class="vars-label">现在指着：</span>
-      <span v-for="p in pointerVars" :key="p.name" class="var-binding">
-        <span class="var-name">{{ p.name }}</span>
-        <span class="var-arrow">→</span>
-        <span class="var-target">{{ p.label }}</span>
-      </span>
     </div>
 
     <div class="structure-graph">
@@ -174,44 +159,15 @@ const extraEdges = computed(() => layout.value.edges.filter(e => !isAdjacentEdge
 }
 
 .structure-title {
-  font-weight: 800;
+  font-size: 14px;
+  font-weight: 600;
   color: var(--text);
 }
 
 .structure-sub {
   color: var(--text-muted);
-  font-size: 13px;
+  font-size: 12px;
 }
-
-.structure-vars {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 6px;
-  margin-bottom: 10px;
-  font-size: 13px;
-}
-
-.vars-label {
-  color: var(--text-muted);
-  font-weight: 600;
-}
-
-.var-binding {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  padding: 1px 8px;
-  border-radius: 999px;
-  background: #eff6ff;
-  border: 1px solid #bfdbfe;
-  color: #1d4ed8;
-  font-family: 'Cascadia Code', 'Fira Code', monospace;
-  font-weight: 600;
-}
-
-.var-arrow { opacity: 0.6; }
-.var-target { font-weight: 700; }
 
 .structure-graph {
   overflow-x: auto;
@@ -226,29 +182,28 @@ const extraEdges = computed(() => layout.value.edges.filter(e => !isAdjacentEdge
 
 .obj-node {
   min-width: 84px;
-  border: 1.5px solid var(--border-strong);
-  border-radius: 8px;
-  background: var(--bg-elevated);
+  border: 1px solid var(--border-strong);
+  border-radius: 6px;
+  background: var(--bg);
   padding: 6px 10px;
-  transition: border-color 0.2s, background 0.2s, box-shadow 0.2s;
+  transition: border-color 0.2s, background 0.2s;
 }
 
 .obj-node.changed {
-  border-color: var(--primary);
-  background: var(--primary-soft);
-  box-shadow: 0 0 0 3px rgba(225, 29, 72, 0.12);
+  border-color: var(--text);
+  background: var(--bg-card);
+  box-shadow: 0 0 0 2px rgba(17, 24, 39, 0.08);
 }
 
 .obj-title {
-  font-size: 12px;
-  font-weight: 700;
+  font-size: 11px;
   color: var(--text-muted);
   margin-bottom: 2px;
 }
 
 .obj-label {
   font-family: 'Cascadia Code', 'Fira Code', monospace;
-  font-size: 14px;
+  font-size: 13px;
   font-weight: 700;
   color: var(--text);
 }
@@ -259,18 +214,17 @@ const extraEdges = computed(() => layout.value.edges.filter(e => !isAdjacentEdge
   gap: 4px;
   margin-top: 4px;
   padding-top: 4px;
-  border-top: 1px dashed var(--border);
+  border-top: 1px solid var(--border);
   font-size: 12px;
-  font-weight: 700;
-  color: #1d4ed8;
+  color: var(--text-dim);
   font-family: 'Cascadia Code', 'Fira Code', monospace;
 }
 
 .holder-dot {
-  width: 6px;
-  height: 6px;
+  width: 5px;
+  height: 5px;
   border-radius: 50%;
-  background: #2563eb;
+  background: var(--text-muted);
 }
 
 .node-gap {
@@ -284,7 +238,7 @@ const extraEdges = computed(() => layout.value.edges.filter(e => !isAdjacentEdge
   display: inline-flex;
   flex-direction: column;
   align-items: center;
-  color: #64748b;
+  color: var(--text-muted);
   font-family: 'Cascadia Code', 'Fira Code', monospace;
   font-size: 12px;
   line-height: 1.1;
@@ -292,7 +246,7 @@ const extraEdges = computed(() => layout.value.edges.filter(e => !isAdjacentEdge
 }
 
 .edge.changed {
-  color: var(--primary);
+  color: var(--text);
   font-weight: 700;
 }
 
@@ -309,7 +263,7 @@ const extraEdges = computed(() => layout.value.edges.filter(e => !isAdjacentEdge
 .extra-edge {
   font-size: 12px;
   font-family: 'Cascadia Code', 'Fira Code', monospace;
-  background: var(--bg-elevated);
+  background: var(--bg);
   border: 1px solid var(--border);
   border-radius: 4px;
   padding: 1px 6px;
@@ -317,8 +271,8 @@ const extraEdges = computed(() => layout.value.edges.filter(e => !isAdjacentEdge
 }
 
 .extra-edge.changed {
-  border-color: var(--primary);
-  color: var(--primary);
+  border-color: var(--text);
+  color: var(--text);
   font-weight: 700;
 }
 

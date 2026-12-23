@@ -121,9 +121,6 @@ const eventNarration = computed(() => {
   return {
     type: step.event_type || 'unknown',
     narration: step.narration || '',
-    tags: step.semantic_tags || [],
-    priority: step.visual_priority || 0,
-    pointerMove: step.pointer_move || null,
   }
 })
 
@@ -137,33 +134,6 @@ function typeName(t: string): string {
   return TYPE_LABELS[t] || t
 }
 
-const TAG_LABELS: Record<string, string> = {
-  tuple_unpack: '一次赋多个值',
-  accumulation: '累加',
-  branch: '看情况选择',
-  class_definition: '定义类',
-  function_call: '调用函数',
-  function_definition: '定义函数',
-  list_mutation: '列表内容变化',
-  append: '追加',
-  loop: '循环',
-  iteration: '迭代一圈',
-  loop_control: '循环控制',
-  node_creation: '新建节点',
-  heap_alloc: '开新对象',
-  null_check: '判空',
-  base_case: '递归到头了',
-  pointer: '指针',
-  mutation: '内容变化',
-  traversal: '遍历',
-  recursion: '递归',
-  return: '返回',
-}
-
-const translatedTags = computed(() =>
-  (eventNarration.value?.tags || []).map((t: string) => TAG_LABELS[t]).filter(Boolean)
-)
-
 const EVENT_LABELS: Record<string, string> = {
   assignment: '赋值', condition: '判断', recursive_call: '递归调用',
   return: '返回', pointer_move: '指针移动', pointer_update: '指针更新',
@@ -172,18 +142,8 @@ const EVENT_LABELS: Record<string, string> = {
   break: '跳出', continue: '继续', unknown: '', raise: '报错',
 }
 
-const EVENT_COLORS: Record<string, string> = {
-  assignment: '#3b82f6', condition: '#f59e0b', recursive_call: '#8b5cf6',
-  return: '#10b981', pointer_move: '#ec4899', pointer_update: '#ec4899',
-  list_op: '#06b6d4', loop: '#f97316', function_call: '#6366f1',
-  raise: '#ef4444',
-}
-
 // ─── Detected patterns (what this code is doing, step-span aware) ──
 const patterns = computed(() => store.detectedPatterns || [])
-const activePatterns = computed(() =>
-  patterns.value.filter(p => replayStep.value >= p.start_step && replayStep.value <= p.end_step)
-)
 
 // ─── Long traces: key-step jumping ────────────────────────────────
 // A 2000-step runaway loop is 10 minutes of playback at 300ms a step and
@@ -267,22 +227,6 @@ const lineOccurrence = computed(() => {
     if (i <= replayStep.value) seen++
   }
   return total > 1 ? { seen, total } : null
-})
-
-// ─── Execution stats ──────────────────────────────────────────────
-const execStats = computed(() => {
-  const s = steps.value
-  if (!s.length) return { totalVars: 0, totalChanges: 0, maxDepth: 0, functions: new Set<string>() }
-
-  let totalChanges = 0
-  let maxDepth = 0
-  const functions = new Set<string>()
-  for (const step of s) {
-    totalChanges += (step.changed || []).length + (step.new_vars || []).length
-    maxDepth = Math.max(maxDepth, step.depth || 0)
-    if (step.func) functions.add(step.func)
-  }
-  return { totalVars: Object.keys(s[s.length - 1]?.vars || {}).length, totalChanges, maxDepth, functions }
 })
 
 // ─── Playback controls ────────────────────────────────────────────
@@ -459,7 +403,6 @@ function findingStepsInRange(finding: any): boolean {
 const causal = computed(() => store.causalChain)
 const causalChainLinks = computed<any[]>(() => causal.value?.causal_chain || [])
 const causalSentences = computed(() => causal.value?.causal_sentences || [])
-const causalDistance = computed(() => causal.value?.causal_distance || 0)
 const divergencePoint = computed(() => causal.value?.divergence_point)
 
 // Link rows only earn their space when something actually went wrong —
@@ -560,17 +503,8 @@ function shortCallValue(v: unknown, max = 14): string {
   return t.length > max ? t.slice(0, max) + '…' : t
 }
 
-function isCausalStep(stepIdx: number): boolean {
-  return causalChainLinks.value.some((l: any) => l.step === stepIdx)
-}
-
 // ─── 对象和指针 (object graph from the same run) ──────────────────
 const structureSteps = computed(() => store.structure || [])
-
-function getCausalRole(stepIdx: number): string {
-  const link = causalChainLinks.value.find((l: any) => l.step === stepIdx)
-  return link?.role || ''
-}
 </script>
 
 <template>
@@ -666,7 +600,6 @@ function getCausalRole(stepIdx: number): string {
       <!-- 调用瀑布：一层层调下去，结果一层层传回来 -->
       <div v-if="showWaterfall" class="call-waterfall">
         <div class="waterfall-header">
-          <span class="waterfall-icon">🪜</span>
           <span class="waterfall-title">调用瀑布</span>
           <span class="waterfall-sub">一层层调下去，结果一层层传回来</span>
         </div>
@@ -773,14 +706,8 @@ function getCausalRole(stepIdx: number): string {
           <!-- Event type badge -->
           <div v-if="eventNarration" class="event-section">
             <div class="event-type-row">
-              <span
-                class="event-type-badge"
-                :style="{ background: EVENT_COLORS[eventNarration.type] || '#6b7280' }"
-              >
+              <span class="event-type-badge">
                 {{ EVENT_LABELS[eventNarration.type] || eventNarration.type }}
-              </span>
-              <span v-if="eventNarration.priority" class="priority-dot" :class="{ high: eventNarration.priority >= 2 }">
-                P{{ eventNarration.priority }}
               </span>
               <!-- How many times this line has run in this trace, in play order -->
               <span v-if="lineOccurrence" class="occurrence-badge" title="这一行在这次运行里一共执行了几次，现在是第几次">
@@ -798,77 +725,14 @@ function getCausalRole(stepIdx: number): string {
               {{ eventNarration.narration }}
             </div>
 
-            <!-- Semantic tags -->
-            <div v-if="translatedTags.length" class="tags-row">
-              <span v-for="tag in translatedTags" :key="tag" class="tag-chip">
-                {{ tag }}
-              </span>
-            </div>
-
-            <!-- Pointer move -->
-            <div v-if="eventNarration.pointerMove" class="pointer-move">
-              <span class="pointer-icon">→</span>
-              <span class="pointer-text">
-                {{ eventNarration.pointerMove.pointer }} 现在指着 {{ eventNarration.pointerMove.to_object }}
-              </span>
-            </div>
           </div>
 
-          <!-- Currently active pattern span -->
-          <div v-if="activePatterns.length" class="pattern-section">
-            <div class="changes-title">现在在做：</div>
-            <div v-for="p in activePatterns" :key="'p-' + p.pattern_name" class="pattern-note">
-              <span class="pattern-name">{{ p.display_name }}</span>
-              <span class="pattern-desc">{{ p.description }}</span>
-            </div>
-          </div>
-
-          <!-- Call stack depth: only meaningful when functions nest -->
-          <div v-if="execStats.maxDepth > 1" class="depth-section">
-            <div class="depth-label">函数套了几层</div>
-            <div class="depth-bar">
-              <div
-                class="depth-fill"
-                :style="{ width: `${((currentStep?.depth || 0) / Math.max(1, execStats.maxDepth)) * 100}%` }"
-              />
-            </div>
-            <span class="depth-value">{{ currentStep?.depth || 0 }}</span>
-          </div>
-
-          <!-- Changed variables summary -->
-          <div v-if="currentStep?.changed?.length || currentStep?.new_vars?.length" class="changes-section">
-            <div class="changes-title">这一步更新了：</div>
-            <div class="changes-list">
-              <span v-for="v in (currentStep?.changed || [])" :key="'c-' + v" class="change-chip changed">
-                {{ v }}
-              </span>
-              <span v-for="v in (currentStep?.new_vars || [])" :key="'n-' + v" class="change-chip new">
-                {{ v }}
-              </span>
-            </div>
-          </div>
-
-          <!-- Mini timeline: current position indicator -->
-          <div class="mini-timeline">
-            <div class="mini-label">现在的位置</div>
-            <div class="mini-bar">
-              <div
-                class="mini-progress"
-                :style="{ width: `${((replayStep + 1) / Math.max(1, totalSteps)) * 100}%` }"
-              />
-              <div
-                class="mini-thumb"
-                :style="{ left: `${(replayStep / Math.max(1, totalSteps - 1)) * 100}%` }"
-              />
-            </div>
-          </div>
         </div>
       </div>
 
       <!-- Causal Chain Visualization -->
       <div v-if="causalChainLinks.length > 0" class="causal-bar">
         <div class="causal-header">
-          <span class="causal-icon">🔗</span>
           <span class="causal-title">结果是怎么来的</span>
           
         </div>
@@ -948,11 +812,12 @@ function getCausalRole(stepIdx: number): string {
   </div>
 </template>
 
+
 <style scoped>
 .replay-panel {
   display: flex;
   flex-direction: column;
-  gap: 12px;
+  gap: 10px;
   min-height: 100%;
 }
 
@@ -967,18 +832,17 @@ function getCausalRole(stepIdx: number): string {
 }
 
 .empty-icon {
-  font-size: 48px;
-  opacity: 0.5;
+  font-size: 32px;
+  opacity: 0.4;
 }
 
-/* ─── Header ──────────────────────────────────────────── */
 /* ─── Pattern chips (detected code patterns) ─────────── */
 .pattern-bar {
   display: flex;
   align-items: center;
   flex-wrap: wrap;
   gap: 6px;
-  padding: 6px 10px;
+  padding: 5px 10px;
   border: 1px solid var(--border);
   border-radius: 6px;
   background: var(--bg-card);
@@ -986,31 +850,31 @@ function getCausalRole(stepIdx: number): string {
 
 .pattern-title {
   font-size: 13px;
-  font-weight: 700;
   color: var(--text-muted);
   margin-right: 2px;
 }
 
 .pattern-chip {
-  font-size: 13px;
-  font-weight: 600;
+  font-size: 12px;
+  font-weight: 500;
   padding: 2px 10px;
   border-radius: 999px;
-  border: 1px solid #c7d2fe;
-  background: #eef2ff;
-  color: #4338ca;
+  border: 1px solid var(--border);
+  background: var(--bg-card);
+  color: var(--text-dim);
   cursor: pointer;
-  transition: background 0.15s, color 0.15s;
+  transition: background 0.15s, border-color 0.15s, color 0.15s;
 }
 
 .pattern-chip:hover {
-  background: #e0e7ff;
+  border-color: var(--border-strong);
+  color: var(--text);
 }
 
 .pattern-chip.active {
-  background: #4338ca;
-  border-color: #4338ca;
-  color: #fff;
+  background: var(--primary);
+  border-color: var(--primary);
+  color: #ffffff;
 }
 
 /* ─── Call waterfall (recursion picture) ─────────────── */
@@ -1029,13 +893,14 @@ function getCausalRole(stepIdx: number): string {
 }
 
 .waterfall-title {
-  font-weight: 800;
+  font-size: 14px;
+  font-weight: 600;
   color: var(--text);
 }
 
 .waterfall-sub {
   color: var(--text-muted);
-  font-size: 13px;
+  font-size: 12px;
 }
 
 .waterfall-rows {
@@ -1050,8 +915,8 @@ function getCausalRole(stepIdx: number): string {
   top: -3px;
   bottom: -3px;
   width: 2px;
-  background: var(--primary);
-  opacity: 0.55;
+  background: var(--text-muted);
+  opacity: 0.5;
   pointer-events: none;
   z-index: 2;
 }
@@ -1065,13 +930,13 @@ function getCausalRole(stepIdx: number): string {
 }
 
 .waterfall-row.pending {
-  opacity: 0.22;
+  opacity: 0.25;
 }
 
 .waterfall-label {
   font-family: monospace;
-  font-size: 13px;
-  color: var(--text-dim);
+  font-size: 12px;
+  color: var(--text-muted);
   text-align: right;
   white-space: nowrap;
   overflow: hidden;
@@ -1080,13 +945,13 @@ function getCausalRole(stepIdx: number): string {
 
 .waterfall-row.active .waterfall-label {
   color: var(--text);
-  font-weight: 800;
+  font-weight: 700;
 }
 
 .waterfall-track {
   position: relative;
-  height: 24px;
-  background: rgba(148, 163, 184, 0.12);
+  height: 22px;
+  background: var(--bg);
   border-radius: 4px;
 }
 
@@ -1103,34 +968,26 @@ function getCausalRole(stepIdx: number): string {
   transition: left 0.2s, width 0.2s;
 }
 
-.waterfall-row:not(.active) .waterfall-bar {
-  opacity: 0.8;
-}
-
 .waterfall-return {
   font-size: 12px;
-  font-weight: 800;
+  font-weight: 600;
   font-family: monospace;
-  color: #0f172a;
+  color: var(--text);
   white-space: nowrap;
   border-radius: 3px;
   padding: 0 3px;
 }
 
 .waterfall-return.just {
-  animation: waterfallReturn 0.7s ease-out;
-}
-
-@keyframes waterfallReturn {
-  0% { background: #059669; color: #ffffff; }
-  100% { background: transparent; }
+  background: var(--primary);
+  color: #ffffff;
 }
 
 /* ─── Playback bar ────────────────────────────────────── */
 .playback-bar {
   display: flex;
   align-items: center;
-  gap: 16px;
+  gap: 14px;
   padding: 8px 12px;
   background: var(--bg-card);
   border: 1px solid var(--border);
@@ -1144,8 +1001,8 @@ function getCausalRole(stepIdx: number): string {
 }
 
 .transport-btn {
-  width: 32px;
-  height: 32px;
+  width: 30px;
+  height: 30px;
   display: flex;
   align-items: center;
   justify-content: center;
@@ -1153,27 +1010,26 @@ function getCausalRole(stepIdx: number): string {
   border: 1px solid var(--border);
   border-radius: 4px;
   cursor: pointer;
-  font-size: 14px;
-  color: var(--text);
-  transition: all 0.15s;
+  font-size: 12px;
+  color: var(--text-dim);
+  transition: background 0.15s, border-color 0.15s;
 }
 
 .transport-btn:hover {
-  background: rgba(59, 130, 246, 0.08);
-  border-color: var(--primary);
+  background: var(--bg-card-hover);
+  border-color: var(--border-strong);
 }
 
 .transport-btn.play-btn {
-  width: 40px;
-  font-size: 16px;
+  width: 38px;
+  font-size: 14px;
   background: var(--primary);
-  color: white;
+  color: #ffffff;
   border-color: var(--primary);
 }
 
-.transport-btn.play-btn.playing {
-  background: #f59e0b;
-  border-color: #f59e0b;
+.transport-btn.play-btn:hover {
+  background: var(--primary-hover);
 }
 
 .scrubber-row {
@@ -1185,9 +1041,8 @@ function getCausalRole(stepIdx: number): string {
 }
 
 .step-counter {
-  font-size: 14px;
-  font-weight: 600;
-  color: var(--text);
+  font-size: 13px;
+  color: var(--text-dim);
   min-width: 60px;
   text-align: center;
   font-family: monospace;
@@ -1195,19 +1050,19 @@ function getCausalRole(stepIdx: number): string {
 
 .scrubber {
   flex: 1;
-  height: 6px;
+  height: 4px;
   -webkit-appearance: none;
   appearance: none;
   background: var(--border);
-  border-radius: 3px;
+  border-radius: 2px;
   outline: none;
   cursor: pointer;
 }
 
 .scrubber::-webkit-slider-thumb {
   -webkit-appearance: none;
-  width: 14px;
-  height: 14px;
+  width: 12px;
+  height: 12px;
   border-radius: 50%;
   background: var(--primary);
   cursor: pointer;
@@ -1231,24 +1086,14 @@ function getCausalRole(stepIdx: number): string {
 }
 
 .marker.changed {
-  background: #f59e0b;
-  height: 6px;
+  background: #9ca3af;
+  height: 5px;
 }
 
 .marker.current {
   background: var(--primary);
   width: 3px;
   height: 12px;
-  animation: markerPulse 1s ease-in-out infinite;
-}
-
-@keyframes markerPulse {
-  0%, 100% { opacity: 1; }
-  50% { opacity: 0.4; }
-}
-
-.scrubber-row.playing .step-counter {
-  color: var(--primary);
 }
 
 .key-step-tag {
@@ -1258,8 +1103,8 @@ function getCausalRole(stepIdx: number): string {
   font-size: 11px;
   font-style: normal;
   font-weight: 600;
-  color: #fff;
-  background: #4338ca;
+  color: var(--text-dim);
+  background: var(--bg);
   border-radius: 3px;
   vertical-align: middle;
 }
@@ -1267,47 +1112,42 @@ function getCausalRole(stepIdx: number): string {
 .key-toggle {
   flex-shrink: 0;
   padding: 3px 8px;
-  font-size: 13px;
-  font-weight: 600;
+  font-size: 12px;
   background: none;
-  border: 1px dashed var(--border);
+  border: 1px solid var(--border);
   border-radius: 4px;
   color: var(--text-muted);
   cursor: pointer;
-  transition: all 0.15s;
+  transition: border-color 0.15s, color 0.15s;
 }
 
 .key-toggle:hover {
   color: var(--text);
-  border-color: var(--primary);
+  border-color: var(--border-strong);
 }
 
 .key-toggle.active {
-  background: #4338ca;
-  border: 1px solid #4338ca;
-  color: #fff;
+  background: var(--primary);
+  border-color: var(--primary);
+  color: #ffffff;
 }
 
 .marker.key {
-  background: #4338ca;
-  height: 8px;
+  background: var(--text-muted);
+  height: 7px;
   width: 2px;
 }
 
 .occurrence-badge {
   font-size: 12px;
-  font-weight: 600;
-  color: #0891b2;
-  background: rgba(8, 145, 178, 0.1);
-  padding: 1px 6px;
-  border-radius: 3px;
+  color: var(--text-muted);
   white-space: nowrap;
 }
 
 .key-context {
   font-size: 12px;
   color: var(--text-muted);
-  background: #eef2ff;
+  background: var(--bg);
   border-radius: 4px;
   padding: 4px 8px;
   line-height: 1.45;
@@ -1320,25 +1160,24 @@ function getCausalRole(stepIdx: number): string {
 }
 
 .speed-btn {
-  padding: 2px 6px;
-  font-size: 14px;
-  font-weight: 600;
+  padding: 2px 7px;
+  font-size: 12px;
   background: none;
   border: 1px solid var(--border);
-  border-radius: 3px;
+  border-radius: 4px;
   cursor: pointer;
   color: var(--text-muted);
-  transition: all 0.15s;
+  transition: background 0.15s, color 0.15s, border-color 0.15s;
 }
 
 .speed-btn:hover {
   color: var(--text);
-  border-color: var(--primary);
+  border-color: var(--border-strong);
 }
 
 .speed-btn.active {
   background: var(--primary);
-  color: white;
+  color: #ffffff;
   border-color: var(--primary);
 }
 
@@ -1346,7 +1185,7 @@ function getCausalRole(stepIdx: number): string {
 .replay-content {
   display: grid;
   grid-template-columns: 1fr 1fr 1fr;
-  gap: 12px;
+  gap: 10px;
   /* Keep the three columns usable when the waterfall / diagnostics stack up
      above and below: grow the panel (it scrolls) instead of collapsing the
      columns to a sliver. */
@@ -1359,30 +1198,19 @@ function getCausalRole(stepIdx: number): string {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  padding: 6px 8px;
-  background: rgba(148, 163, 184, 0.06);
+  padding: 6px 10px;
   border-bottom: 1px solid var(--border);
 }
 
 .column-title {
-  font-size: 14px;
+  font-size: 13px;
   font-weight: 600;
   color: var(--text);
 }
 
 .jump-badge {
-  font-size: 14px;
-  font-weight: 700;
-  color: #f59e0b;
-  padding: 1px 6px;
-  background: rgba(245, 158, 11, 0.1);
-  border-radius: 3px;
-  animation: pulse 0.6s ease-in-out;
-}
-
-@keyframes pulse {
-  0%, 100% { opacity: 1; }
-  50% { opacity: 0.5; }
+  font-size: 12px;
+  color: var(--text-muted);
 }
 
 /* ─── Code column ─────────────────────────────────────── */
@@ -1392,6 +1220,7 @@ function getCausalRole(stepIdx: number): string {
   border: 1px solid var(--border);
   border-radius: 6px;
   overflow: hidden;
+  background: var(--bg-card);
 }
 
 .code-view {
@@ -1399,7 +1228,7 @@ function getCausalRole(stepIdx: number): string {
   overflow-y: auto;
   padding: 8px 0;
   font-family: 'Cascadia Code', 'Fira Code', monospace;
-  font-size: 14px;
+  font-size: 13px;
   line-height: 1.6;
   position: relative; /* offsetParent for active-line auto-scroll */
 }
@@ -1407,31 +1236,27 @@ function getCausalRole(stepIdx: number): string {
 .code-line {
   display: flex;
   padding: 0 8px;
-  transition: background 0.2s;
+  border-left: 3px solid transparent;
 }
 
 .code-line.active {
-  background: rgba(59, 130, 246, 0.12);
-  border-left: 3px solid var(--primary);
-  padding-left: 5px;
+  background: var(--bg);
+  border-left-color: var(--text);
 }
 
 .code-line.prev {
-  background: rgba(148, 163, 184, 0.06);
-  border-left: 3px solid var(--border);
-  padding-left: 5px;
+  background: var(--bg);
+  border-left-color: var(--border);
 }
 
 .code-line.jumpTarget {
-  background: rgba(245, 158, 11, 0.12);
-  border-left: 3px solid #f59e0b;
-  padding-left: 5px;
+  background: #f6fbf7;
+  border-left-color: var(--success);
 }
 
 .code-line.jumpSource {
-  background: rgba(239, 68, 68, 0.08);
-  border-left: 3px solid #ef4444;
-  padding-left: 5px;
+  background: #fef2f2;
+  border-left-color: var(--error);
 }
 
 .line-num {
@@ -1455,10 +1280,7 @@ function getCausalRole(stepIdx: number): string {
   border: 1px solid var(--border);
   border-radius: 6px;
   overflow: hidden;
-}
-
-.vars-column .column-header {
-  background: rgba(16, 185, 129, 0.06);
+  background: var(--bg-card);
 }
 
 .vars-list {
@@ -1467,24 +1289,21 @@ function getCausalRole(stepIdx: number): string {
 }
 
 .var-row {
-  padding: 6px 8px;
-  border-bottom: 1px solid rgba(148, 163, 184, 0.08);
-  transition: background 0.3s;
+  padding: 6px 10px;
+  border-bottom: 1px solid var(--border);
+  border-left: 3px solid transparent;
 }
 
 .var-row.type-new {
-  background: rgba(16, 185, 129, 0.06);
-  border-left: 3px solid #10b981;
+  border-left-color: var(--success);
 }
 
 .var-row.type-changed {
-  background: rgba(245, 158, 11, 0.06);
-  border-left: 3px solid #f59e0b;
+  border-left-color: var(--warning);
 }
 
 .var-row.type-removed {
-  background: rgba(239, 68, 68, 0.06);
-  border-left: 3px solid #ef4444;
+  border-left-color: var(--error);
 }
 
 .var-row.type-unchanged {
@@ -1496,7 +1315,7 @@ function getCausalRole(stepIdx: number): string {
 }
 
 @keyframes varFlash {
-  0% { background: rgba(59, 130, 246, 0.2); }
+  0% { background: var(--bg); }
   100% { background: transparent; }
 }
 
@@ -1508,25 +1327,24 @@ function getCausalRole(stepIdx: number): string {
 }
 
 .var-name {
-  font-size: 14px;
+  font-size: 13px;
   font-weight: 700;
   color: var(--text);
   font-family: monospace;
 }
 
 .var-badge {
-  font-size: 14px;
-  font-weight: 700;
-  padding: 0 4px;
-  border-radius: 2px;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--text-muted);
 }
 
-.var-badge.new { background: #10b981; color: white; }
-.var-badge.changed { background: #f59e0b; color: white; }
-.var-badge.removed { background: #ef4444; color: white; }
+.var-badge.changed { color: var(--warning); }
+.var-badge.new { color: var(--success); }
+.var-badge.removed { color: var(--error); }
 
 .var-type {
-  font-size: 14px;
+  font-size: 12px;
   color: var(--text-muted);
   margin-left: auto;
 }
@@ -1540,7 +1358,7 @@ function getCausalRole(stepIdx: number): string {
 .val-prev, .val-curr {
   display: flex;
   gap: 4px;
-  font-size: 14px;
+  font-size: 13px;
 }
 
 .val-label {
@@ -1557,12 +1375,12 @@ function getCausalRole(stepIdx: number): string {
 }
 
 .val-prev .val-text {
-  color: #ef4444;
+  color: var(--text-muted);
   text-decoration: line-through;
 }
 
 .val-curr .val-text {
-  color: #10b981;
+  color: var(--text);
 }
 
 /* ─── Context column ──────────────────────────────────── */
@@ -1573,7 +1391,8 @@ function getCausalRole(stepIdx: number): string {
   border-radius: 6px;
   overflow-y: auto;
   gap: 8px;
-  padding: 8px;
+  padding: 10px;
+  background: var(--bg-card);
 }
 
 .event-section {
@@ -1585,223 +1404,24 @@ function getCausalRole(stepIdx: number): string {
 .event-type-row {
   display: flex;
   align-items: center;
+  flex-wrap: wrap;
   gap: 6px;
 }
 
 .event-type-badge {
-  font-size: 14px;
-  font-weight: 700;
-  color: white;
-  padding: 2px 8px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-dim);
+  padding: 1px 8px;
   border-radius: 4px;
-}
-
-.priority-dot {
-  font-size: 14px;
-  font-weight: 700;
-  color: var(--text-muted);
-}
-
-.priority-dot.high {
-  color: #ef4444;
+  border: 1px solid var(--border);
+  background: var(--bg);
 }
 
 .narration-text {
   font-size: 14px;
   color: var(--text);
-  line-height: 1.5;
-  padding: 6px 8px;
-  background: rgba(59, 130, 246, 0.04);
-  border-radius: 4px;
-  border-left: 3px solid var(--primary);
-}
-
-.tags-row {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 4px;
-}
-
-.tag-chip {
-  font-size: 14px;
-  padding: 1px 6px;
-  background: rgba(139, 92, 246, 0.08);
-  color: #8b5cf6;
-  border-radius: 3px;
-  font-weight: 600;
-}
-
-.pointer-move {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  padding: 4px 8px;
-  background: rgba(236, 72, 153, 0.06);
-  border-radius: 4px;
-}
-
-.pointer-icon {
-  color: #ec4899;
-  font-weight: 700;
-}
-
-.pointer-text {
-  font-size: 14px;
-  color: #ec4899;
-  font-family: monospace;
-}
-
-/* Depth section */
-.depth-section {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  padding: 4px 0;
-}
-
-.depth-label {
-  font-size: 14px;
-  color: var(--text-muted);
-  min-width: 60px;
-}
-
-.depth-bar {
-  flex: 1;
-  height: 6px;
-  background: var(--border);
-  border-radius: 3px;
-  overflow: hidden;
-}
-
-.depth-fill {
-  height: 100%;
-  background: linear-gradient(90deg, #3b82f6, #8b5cf6);
-  border-radius: 3px;
-  transition: width 0.3s;
-}
-
-.depth-value {
-  font-size: 14px;
-  font-weight: 700;
-  color: var(--primary);
-  min-width: 20px;
-  text-align: right;
-}
-
-/* Changes section */
-.changes-section {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-}
-
-.changes-title {
-  font-size: 14px;
-  color: var(--text-muted);
-}
-
-.changes-list {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 4px;
-}
-
-.change-chip {
-  font-size: 14px;
-  font-weight: 600;
-  padding: 1px 6px;
-  border-radius: 3px;
-  font-family: monospace;
-}
-
-.change-chip.changed {
-  background: rgba(245, 158, 11, 0.1);
-  color: #f59e0b;
-}
-
-/* Detected pattern currently covering the replay position */
-.pattern-section {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-}
-
-.pattern-note {
-  display: flex;
-  align-items: baseline;
-  gap: 6px;
-  font-size: 13px;
-  padding: 4px 8px;
-  border-radius: 4px;
-  background: #eef2ff;
-}
-
-.pattern-name {
-  font-weight: 700;
-  color: #4338ca;
-  white-space: nowrap;
-}
-
-.pattern-desc {
-  color: var(--text-muted);
-}
-
-.change-chip.new {
-  background: rgba(16, 185, 129, 0.1);
-  color: #10b981;
-}
-
-/* Mini timeline */
-.mini-timeline {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-  margin-top: auto;
-}
-
-.mini-label {
-  font-size: 14px;
-  color: var(--text-muted);
-}
-
-.mini-bar {
-  position: relative;
-  height: 4px;
-  background: var(--border);
-  border-radius: 2px;
-}
-
-.mini-progress {
-  position: absolute;
-  top: 0;
-  left: 0;
-  height: 100%;
-  background: var(--primary);
-  border-radius: 2px;
-  transition: width 0.1s;
-}
-
-.mini-thumb {
-  position: absolute;
-  top: 50%;
-  width: 8px;
-  height: 8px;
-  background: var(--primary);
-  border-radius: 50%;
-  transform: translate(-50%, -50%);
-  transition: left 0.1s;
-}
-
-/* ─── Scrollbar ───────────────────────────────────────── */
-.code-view::-webkit-scrollbar,
-.var-row::-webkit-scrollbar {
-  width: 4px;
-}
-
-.code-view::-webkit-scrollbar-thumb,
-.var-row::-webkit-scrollbar-thumb {
-  background: var(--border);
-  border-radius: 2px;
+  line-height: 1.6;
 }
 
 /* ─── Diagnostics bar ─────────────────────────────────── */
@@ -1810,8 +1430,8 @@ function getCausalRole(stepIdx: number): string {
   flex-direction: column;
   gap: 8px;
   padding: 10px 12px;
-  background: rgba(239, 68, 68, 0.03);
-  border: 1px solid rgba(239, 68, 68, 0.15);
+  background: var(--bg-card);
+  border: 1px solid var(--border);
   border-radius: 6px;
 }
 
@@ -1822,25 +1442,22 @@ function getCausalRole(stepIdx: number): string {
 }
 
 .diag-icon {
-  font-size: 16px;
+  font-size: 14px;
 }
 
 .diag-title {
   font-size: 14px;
-  font-weight: 700;
+  font-weight: 600;
   color: var(--text);
 }
 
 .diag-severity {
-  font-size: 14px;
-  font-weight: 700;
-  padding: 1px 6px;
-  border-radius: 3px;
-  background: rgba(239, 68, 68, 0.08);
+  font-size: 12px;
+  font-weight: 600;
 }
 
 .diag-summary {
-  font-size: 14px;
+  font-size: 13px;
   color: var(--text-muted);
   margin-left: auto;
 }
@@ -1853,32 +1470,29 @@ function getCausalRole(stepIdx: number): string {
 
 .finding-card {
   padding: 8px 10px;
-  background: rgba(148, 163, 184, 0.04);
-  border: 1px solid rgba(148, 163, 184, 0.12);
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-left-width: 3px;
   border-radius: 5px;
   cursor: pointer;
-  transition: all 0.2s;
+  transition: border-color 0.15s;
 }
 
 .finding-card:hover {
-  background: rgba(148, 163, 184, 0.08);
+  border-color: var(--border-strong);
 }
 
 .finding-card.active {
-  border-color: var(--primary);
-  background: rgba(59, 130, 246, 0.06);
+  border-color: var(--text);
 }
 
-.finding-card.sev-critical {
-  border-left: 3px solid #dc2626;
-}
-
+.finding-card.sev-critical,
 .finding-card.sev-error {
-  border-left: 3px solid #ef4444;
+  border-left-color: var(--error);
 }
 
 .finding-card.sev-warning {
-  border-left: 3px solid #f59e0b;
+  border-left-color: var(--warning);
 }
 
 .finding-header {
@@ -1889,39 +1503,40 @@ function getCausalRole(stepIdx: number): string {
 }
 
 .finding-icon {
-  font-size: 14px;
+  font-size: 13px;
+  color: var(--text-muted);
 }
 
 .finding-title {
-  font-size: 14px;
-  font-weight: 700;
+  font-size: 13px;
+  font-weight: 600;
   color: var(--text);
 }
 
 .finding-severity {
-  font-size: 14px;
-  font-weight: 700;
+  font-size: 12px;
+  font-weight: 600;
   margin-left: auto;
 }
 
 .finding-desc {
-  font-size: 14px;
-  color: var(--text);
-  line-height: 1.4;
+  font-size: 13px;
+  color: var(--text-dim);
+  line-height: 1.5;
   margin-bottom: 4px;
 }
 
 .finding-suggestion {
-  font-size: 14px;
-  color: var(--primary);
-  line-height: 1.4;
+  font-size: 13px;
+  color: var(--text);
+  line-height: 1.5;
   padding: 4px 8px;
-  background: rgba(59, 130, 246, 0.04);
-  border-radius: 3px;
+  background: var(--bg-card);
+  border-radius: 4px;
 }
 
 .finding-steps {
-  font-size: 14px;
+  font-size: 12px;
   color: var(--text-muted);
   font-family: monospace;
   margin-top: 4px;
@@ -1929,21 +1544,15 @@ function getCausalRole(stepIdx: number): string {
 
 /* ─── Code line causal highlights ─────────────────────── */
 .code-line.causalRoot {
-  background: rgba(239, 68, 68, 0.1);
-  border-left: 3px solid #ef4444;
-  padding-left: 5px;
+  border-left-color: var(--error);
 }
 
 .code-line.causalContrib {
-  background: rgba(245, 158, 11, 0.08);
-  border-left: 3px solid #f59e0b;
-  padding-left: 5px;
+  border-left-color: var(--warning);
 }
 
 .code-line.causalResult {
-  background: rgba(5, 150, 105, 0.08);
-  border-left: 3px solid #059669;
-  padding-left: 5px;
+  border-left-color: var(--success);
 }
 
 /* ─── Causal chain bar ────────────────────────────────── */
@@ -1952,8 +1561,8 @@ function getCausalRole(stepIdx: number): string {
   flex-direction: column;
   gap: 8px;
   padding: 10px 12px;
-  background: rgba(59, 130, 246, 0.03);
-  border: 1px solid rgba(59, 130, 246, 0.15);
+  background: var(--bg-card);
+  border: 1px solid var(--border);
   border-radius: 6px;
 }
 
@@ -1963,21 +1572,10 @@ function getCausalRole(stepIdx: number): string {
   gap: 8px;
 }
 
-.causal-icon {
-  font-size: 16px;
-}
-
 .causal-title {
   font-size: 14px;
-  font-weight: 700;
-  color: var(--primary);
-}
-
-.causal-distance {
-  font-size: 14px;
-  color: var(--text-muted);
-  margin-left: auto;
-  font-family: monospace;
+  font-weight: 600;
+  color: var(--text);
 }
 
 .causal-chain {
@@ -1991,12 +1589,13 @@ function getCausalRole(stepIdx: number): string {
   align-items: center;
   gap: 6px;
   padding: 4px 8px;
-  font-size: 14px;
+  font-size: 13px;
   font-family: monospace;
   cursor: pointer;
   border-radius: 4px;
   transition: background 0.15s;
-  opacity: 0.18;
+  opacity: 0.25;
+  background: var(--bg);
 }
 
 /* Light the chain up from the outcome back to its origin, one link at a
@@ -2007,54 +1606,49 @@ function getCausalRole(stepIdx: number): string {
 }
 
 @keyframes chainLightUp {
-  from { opacity: 0.18; transform: translateX(10px); }
+  from { opacity: 0.25; transform: translateX(8px); }
   55% { opacity: 1; }
   to { opacity: 1; transform: none; }
 }
 
 .causal-link:hover {
-  background: rgba(59, 130, 246, 0.06);
+  background: var(--bg-card-hover);
 }
 
 .causal-link.role-root_cause {
-  border-left: 3px solid #ef4444;
-  background: rgba(239, 68, 68, 0.04);
+  border-left: 3px solid var(--error);
 }
 
 .causal-link.role-contributor {
-  border-left: 3px solid #f59e0b;
-  background: rgba(245, 158, 11, 0.03);
+  border-left: 3px solid var(--warning);
 }
 
 .causal-link.role-failure_point {
-  border-left: 3px solid var(--primary);
-  background: rgba(59, 130, 246, 0.04);
+  border-left: 3px solid var(--error);
 }
 
 .causal-link.role-origin {
-  border-left: 3px solid #8b5cf6;
-  background: rgba(139, 92, 246, 0.04);
+  border-left: 3px solid var(--text-muted);
 }
 
 .causal-link.role-result {
-  border-left: 3px solid #059669;
-  background: rgba(5, 150, 105, 0.04);
+  border-left: 3px solid var(--success);
 }
 
 .link-role {
-  font-size: 14px;
-  font-weight: 700;
+  font-size: 12px;
+  font-weight: 600;
   min-width: 30px;
   color: var(--text-muted);
 }
 
-.role-root_cause .link-role { color: #ef4444; }
-.role-failure_point .link-role { color: var(--primary); }
-.role-origin .link-role { color: #8b5cf6; }
-.role-result .link-role { color: #059669; }
+.role-root_cause .link-role,
+.role-failure_point .link-role { color: var(--error); }
+.role-origin .link-role { color: var(--text-dim); }
+.role-result .link-role { color: var(--success); }
 
 .link-var {
-  color: #8b5cf6;
+  color: var(--text);
   font-weight: 600;
 }
 
@@ -2063,7 +1657,7 @@ function getCausalRole(stepIdx: number): string {
 }
 
 .link-value {
-  color: #10b981;
+  color: var(--text-dim);
 }
 
 .link-step {
@@ -2081,15 +1675,12 @@ function getCausalRole(stepIdx: number): string {
   display: flex;
   flex-direction: column;
   gap: 3px;
-  padding: 6px 8px;
-  background: rgba(148, 163, 184, 0.04);
-  border-radius: 4px;
 }
 
 .causal-sentence {
-  font-size: 14px;
+  font-size: 13px;
   color: var(--text);
-  line-height: 1.4;
+  line-height: 1.5;
 }
 
 .divergence-point {
@@ -2097,17 +1688,17 @@ function getCausalRole(stepIdx: number): string {
   align-items: center;
   gap: 6px;
   padding: 4px 8px;
-  background: rgba(239, 68, 68, 0.06);
+  background: #fef2f2;
   border-radius: 4px;
 }
 
 .divergence-icon {
-  color: #ef4444;
+  color: var(--error);
 }
 
 .divergence-text {
-  font-size: 14px;
-  color: #ef4444;
+  font-size: 13px;
+  color: #991b1b;
   font-family: monospace;
 }
 </style>

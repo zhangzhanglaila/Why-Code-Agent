@@ -11,7 +11,6 @@ const emit = defineEmits<{
 <template>
   <div class="topbar">
     <div class="logo">
-      <span class="logo-icon">Code</span>
       <span class="logo-text">Why-Code-Agent</span>
       <span class="logo-tag">代码理解工作台</span>
     </div>
@@ -44,7 +43,7 @@ const emit = defineEmits<{
   align-items: center;
   justify-content: space-between;
   gap: 16px;
-  padding: 12px 20px;
+  padding: 10px 16px;
   background: var(--bg-card);
   border-bottom: 1px solid var(--border);
   flex-shrink: 0;
@@ -52,30 +51,20 @@ const emit = defineEmits<{
 
 .logo {
   display: flex;
-  align-items: center;
+  align-items: baseline;
   gap: 8px;
-  min-width: 260px;
-}
-
-.logo-icon {
-  padding: 3px 7px;
-  border-radius: 5px;
-  background: var(--primary-soft);
-  color: var(--primary);
-  font-size: 12px;
-  font-weight: 900;
+  min-width: 200px;
 }
 
 .logo-text {
-  font-size: 18px;
+  font-size: 16px;
   font-weight: 700;
-  color: var(--primary);
+  color: var(--text);
 }
 
 .logo-tag {
-  font-size: 14px;
-  color: var(--text-dim);
-  margin-left: 4px;
+  font-size: 13px;
+  color: var(--text-muted);
 }
 
 .actions {
@@ -94,13 +83,14 @@ const emit = defineEmits<{
 }
 
 .demo-label {
-  font-size: 14px;
-  color: var(--text-dim);
+  font-size: 13px;
+  color: var(--text-muted);
 }
 
 .btn-sm {
-  padding: 4px 12px;
-  font-size: 14px;
+  padding: 4px 10px;
+  font-size: 13px;
+  font-weight: 500;
 }
 
 @media (max-width: 1100px) {

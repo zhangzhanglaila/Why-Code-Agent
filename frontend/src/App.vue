@@ -160,10 +160,6 @@ onUnmounted(() => window.removeEventListener('keydown', onKeydown))
     </div>
 
     <div class="right-panel">
-      <div class="debug-bar" v-if="componentError">
-        ERROR: {{ componentError }}
-      </div>
-
       <div v-if="store.loading" class="loading-overlay">
         <div class="loading-spinner"></div>
         <div class="loading-text">正在分析代码...</div>
@@ -218,7 +214,7 @@ onUnmounted(() => window.removeEventListener('keydown', onKeydown))
 .loading-overlay {
   position: absolute;
   inset: 0;
-  background: rgba(240,242,245,0.92);
+  background: rgba(247,247,248,0.92);
   display: flex;
   flex-direction: column;
   align-items: center;
@@ -246,9 +242,9 @@ onUnmounted(() => window.removeEventListener('keydown', onKeydown))
 .tab-bar {
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: 4px;
   border-bottom: 1px solid var(--border);
-  padding: 8px 12px 0;
+  padding: 4px 16px 0;
   flex-shrink: 0;
   background: var(--bg-card);
   overflow-x: auto;
@@ -256,28 +252,26 @@ onUnmounted(() => window.removeEventListener('keydown', onKeydown))
 }
 
 .tab-btn {
-  padding: 9px 14px;
+  padding: 10px 12px;
   background: none;
   border: none;
   color: var(--text-muted);
   font-size: 14px;
-  font-weight: 700;
+  font-weight: 600;
   cursor: pointer;
   border-bottom: 2px solid transparent;
-  border-radius: 6px 6px 0 0;
-  transition: all 0.2s;
+  margin-bottom: -1px;
+  transition: color 0.15s, border-color 0.15s;
   white-space: nowrap;
 }
 
 .tab-btn:hover {
   color: var(--text);
-  background: var(--bg-card-hover);
 }
 
 .tab-btn.active {
-  color: var(--primary);
-  background: var(--primary-soft);
-  border-bottom-color: var(--primary);
+  color: var(--text);
+  border-bottom-color: var(--text);
 }
 
 .panels {
@@ -285,16 +279,6 @@ onUnmounted(() => window.removeEventListener('keydown', onKeydown))
   overflow-y: auto;
   padding: 16px;
   min-height: 0;
-}
-
-.debug-bar {
-  font-size: 14px;
-  font-family: monospace;
-  color: #92400e;
-  background: #fffbeb;
-  border-bottom: 1px solid #fbbf24;
-  padding: 6px 12px;
-  flex-shrink: 0;
 }
 
 @media (max-width: 1100px) {

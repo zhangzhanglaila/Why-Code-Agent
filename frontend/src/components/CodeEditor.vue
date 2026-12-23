@@ -33,7 +33,6 @@ onMounted(async () => {
     renderLineHighlight: 'all',
     bracketPairColorization: { enabled: true },
     tabSize: 4,
-    glyphMargin: true,
     scrollbar: {
       verticalScrollbarSize: 10,
       horizontalScrollbarSize: 10,
@@ -77,7 +76,6 @@ watch(() => store.highlightedLine, (line) => {
       options: {
         isWholeLine: true,
         className: 'debugger-line',
-        glyphMarginClassName: 'debugger-glyph',
       },
     }] : [])
   } catch {}
@@ -88,9 +86,6 @@ watch(() => store.highlightedLine, (line) => {
   <div class="editor-wrapper">
     <div class="editor-header">
       <span class="editor-title">代码输入</span>
-      <select v-model="store.language" class="lang-select">
-        <option value="python">Python</option>
-      </select>
     </div>
     <div ref="editorContainer" class="editor-container"></div>
   </div>
@@ -106,31 +101,16 @@ watch(() => store.highlightedLine, (line) => {
 .editor-header {
   display: flex;
   align-items: center;
-  justify-content: space-between;
-  padding: 10px 14px;
+  padding: 8px 14px;
   background: var(--bg-card);
   border-bottom: 1px solid var(--border);
   flex-shrink: 0;
 }
 
 .editor-title {
-  font-size: 15px;
+  font-size: 13px;
   font-weight: 600;
-  color: var(--text);
-}
-
-.lang-select {
-  background: var(--bg-elevated);
-  color: var(--text);
-  border: 1px solid var(--border);
-  border-radius: 6px;
-  padding: 4px 10px;
-  font-size: 14px;
-  outline: none;
-}
-
-.lang-select:focus {
-  border-color: var(--primary);
+  color: var(--text-muted);
 }
 
 .editor-container {
@@ -143,12 +123,5 @@ watch(() => store.highlightedLine, (line) => {
 .debugger-line {
   background: rgba(239, 68, 68, 0.18) !important;
   border-left: 3px solid #ef4444 !important;
-}
-
-.debugger-glyph {
-  background: #ef4444 !important;
-  width: 4px !important;
-  border-radius: 2px;
-  margin-left: 4px;
 }
 </style>
