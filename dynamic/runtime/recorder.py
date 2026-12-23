@@ -1335,15 +1335,22 @@ def _inject_async_exception(thread_id: int, exc_type: type) -> None:
         pass
 
 
-def _start_watchdog(thread_id: int, delay: float, fired: Callable[[], bool]):
+def _start_watchdog(thread_id: int, delay: float, fired: Callable[[], bool],
+                    lock: threading.Lock):
     """Start a daemon timer that injects `_WallClockTimeout` after `delay`.
 
-    `fired()` is checked first so a call that finished in time is never
-    touched. Returns the Timer so the caller can cancel it.
+    `fired()` is checked under `lock` so the timer either injects before the
+    caller's cleanup clears pending injections, or sees the call has already
+    finished and does nothing. Without the lock, a slow timer thread could
+    inject the timeout *after* the call returned (and after the cleanup
+    cleared it), leaving a pending exception that fires in whatever code
+    runs next on this thread.
+    Returns the Timer so the caller can cancel it.
     """
     def _fire():
-        if not fired():
-            _inject_async_exception(thread_id, _WallClockTimeout)
+        with lock:
+            if not fired():
+                _inject_async_exception(thread_id, _WallClockTimeout)
 
     timer = threading.Timer(delay, _fire)
     timer.daemon = True
@@ -1380,8 +1387,9 @@ def record_function(
     done = [False]
     thread_id = threading.get_ident()
     timer = None
+    watchdog_lock = threading.Lock()
     if time_limit:
-        timer = _start_watchdog(thread_id, time_limit, lambda: done[0])
+        timer = _start_watchdog(thread_id, time_limit, lambda: done[0], watchdog_lock)
     try:
         result = func(*args, **kwargs)
     except _RecordingLimitReached:
@@ -1392,17 +1400,26 @@ def record_function(
     except Exception as e:
         exc = e
     finally:
-        done[0] = True
-        if timer is not None:
-            timer.cancel()
-        recorder.stop()
-        # Clear any injection that landed after the call came back, so it
-        # cannot leak into the caller's next bytecode.
-        if time_limit:
+        # Mark finished and clear any pending injection under the watchdog
+        # lock: the timer either injected before this block (we clear it now)
+        # or runs after it and sees done == True (no injection). If a timeout
+        # injected just before we took the lock fires on this cleanup
+        # bytecode, catch it and retry so the clear still happens.
+        while True:
             try:
-                ctypes.pythonapi.PyThreadState_SetAsyncExc(ctypes.c_ulong(thread_id), None)
-            except Exception:
-                pass
+                with watchdog_lock:
+                    done[0] = True
+                    if timer is not None:
+                        timer.cancel()
+                    recorder.stop()
+                    if time_limit:
+                        try:
+                            ctypes.pythonapi.PyThreadState_SetAsyncExc(ctypes.c_ulong(thread_id), None)
+                        except Exception:
+                            pass
+                break
+            except _WallClockTimeout:
+                continue
     timeline = recorder.get_timeline()
     if exc is not None:
         timeline.error = _describe_exception(exc, timeline, target_files)
