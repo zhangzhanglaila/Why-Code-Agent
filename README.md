@@ -10,7 +10,7 @@
 
 ![「看懂这段代码」页：一句结论 + 思路步骤 + 每个变量的角色 + 逐行解释](docs/screenshots/insight.png)
 
-![「一步一步回放」页：当前行高亮、变量从原来的值变成新的值、这一步的白话说明](docs/screenshots/replay.png)
+![「一步一步回放」页：当前行高亮、变量从原来的值变成新的值、这一步的白话说明、对象和指针面板（链表节点谁指着谁）](docs/screenshots/replay.png)
 
 ---
 
@@ -199,7 +199,7 @@ Paste any Python snippet; the system actually runs it and explains in plain lang
 
 ![Insight tab: one-sentence storyline, strategy steps, variable roles, line-by-line explanations](docs/screenshots/insight.png)
 
-![Replay tab: current line highlighted, variables before → after, plain narration per step](docs/screenshots/replay.png)
+![Replay tab: current line highlighted, variables before → after, plain narration per step, object & pointer panel showing which linked-list node points at which](docs/screenshots/replay.png)
 
 ## How it helps (web workbench)
 
